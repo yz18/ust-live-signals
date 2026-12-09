@@ -1,0 +1,1198 @@
+{
+  "data_audits": [
+    {
+      "dataset": "Treasury.gov",
+      "rows": 1229,
+      "columns": [
+        "nom_3m",
+        "nom_2y",
+        "nom_5y",
+        "nom_10y",
+        "nom_30y",
+        "real_5y",
+        "real_10y",
+        "real_30y",
+        "be_10y",
+        "be_5y",
+        "spread_2s10s_bps",
+        "spread_5s10s_bps",
+        "spread_10s30s_bps"
+      ],
+      "null_counts": {},
+      "total_null_cells": 0
+    },
+    {
+      "dataset": "ZN=F 1h",
+      "rows": 13664,
+      "columns": [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "bjt_time",
+        "raw_close",
+        "adj_close",
+        "adj_open",
+        "adj_high",
+        "adj_low",
+        "roll_jump",
+        "is_roll_bar",
+        "clean_diff"
+      ],
+      "null_counts": {},
+      "total_null_cells": 0
+    },
+    {
+      "dataset": "ZN=F 1d",
+      "rows": 1258,
+      "columns": [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "raw_close",
+        "adj_close",
+        "adj_open",
+        "adj_high",
+        "adj_low",
+        "roll_jump",
+        "is_roll_bar",
+        "clean_diff"
+      ],
+      "null_counts": {},
+      "total_null_cells": 0
+    }
+  ],
+  "strategy_1": {
+    "selected": "ZN_1H_Bollinger72_MeanRev",
+    "symbol": "ZN",
+    "active_contract": "ZNH27",
+    "metrics_all": {
+      "net_usd": 6330.12,
+      "return_on_margin_pct": 275.22,
+      "sharpe": 0.67,
+      "max_dd_usd": -3338.88,
+      "trades": 217,
+      "trades_per_month": 7.6,
+      "win_rate_pct": 61.3,
+      "avg_hold_hours": 27.9
+    },
+    "metrics_is": {
+      "net_usd": 1411.25,
+      "return_on_margin_pct": 61.36,
+      "sharpe": 0.28,
+      "max_dd_usd": -3338.88,
+      "trades": 105,
+      "trades_per_month": 7.9,
+      "win_rate_pct": 59.0,
+      "avg_hold_hours": 28.9
+    },
+    "metrics_oos": {
+      "net_usd": 4918.88,
+      "return_on_margin_pct": 213.86,
+      "sharpe": 1.13,
+      "max_dd_usd": -2050.0,
+      "trades": 112,
+      "trades_per_month": 7.4,
+      "win_rate_pct": 63.4,
+      "avg_hold_hours": 27.0
+    },
+    "metrics_6m": {
+      "net_usd": 1588.0,
+      "return_on_margin_pct": 69.04,
+      "sharpe": 0.8,
+      "max_dd_usd": -2050.0,
+      "trades": 48,
+      "trades_per_month": 7.9,
+      "win_rate_pct": 64.6,
+      "avg_hold_hours": 27.8
+    },
+    "candidates": [
+      {
+        "name": "ZN_1H_Bollinger72_MeanRev",
+        "all": {
+          "net_usd": 6330.12,
+          "return_on_margin_pct": 275.22,
+          "sharpe": 0.67,
+          "max_dd_usd": -3338.88,
+          "trades": 217,
+          "trades_per_month": 7.6,
+          "win_rate_pct": 61.3,
+          "avg_hold_hours": 27.9
+        },
+        "is": {
+          "net_usd": 1411.25,
+          "return_on_margin_pct": 61.36,
+          "sharpe": 0.28,
+          "max_dd_usd": -3338.88,
+          "trades": 105,
+          "trades_per_month": 7.9,
+          "win_rate_pct": 59.0,
+          "avg_hold_hours": 28.9
+        },
+        "oos": {
+          "net_usd": 4918.88,
+          "return_on_margin_pct": 213.86,
+          "sharpe": 1.13,
+          "max_dd_usd": -2050.0,
+          "trades": 112,
+          "trades_per_month": 7.4,
+          "win_rate_pct": 63.4,
+          "avg_hold_hours": 27.0
+        },
+        "m6": {
+          "net_usd": 1588.0,
+          "return_on_margin_pct": 69.04,
+          "sharpe": 0.8,
+          "max_dd_usd": -2050.0,
+          "trades": 48,
+          "trades_per_month": 7.9,
+          "win_rate_pct": 64.6,
+          "avg_hold_hours": 27.8
+        }
+      },
+      {
+        "name": "ZF_1H_Bollinger72_MeanRev",
+        "all": {
+          "net_usd": 5774.75,
+          "return_on_margin_pct": 384.98,
+          "sharpe": 0.86,
+          "max_dd_usd": -2275.19,
+          "trades": 216,
+          "trades_per_month": 7.6,
+          "win_rate_pct": 63.9,
+          "avg_hold_hours": 27.9
+        },
+        "is": {
+          "net_usd": 2785.38,
+          "return_on_margin_pct": 185.69,
+          "sharpe": 0.77,
+          "max_dd_usd": -2275.19,
+          "trades": 109,
+          "trades_per_month": 8.2,
+          "win_rate_pct": 62.4,
+          "avg_hold_hours": 27.6
+        },
+        "oos": {
+          "net_usd": 2989.38,
+          "return_on_margin_pct": 199.29,
+          "sharpe": 1.0,
+          "max_dd_usd": -1350.44,
+          "trades": 107,
+          "trades_per_month": 7.1,
+          "win_rate_pct": 65.4,
+          "avg_hold_hours": 28.2
+        },
+        "m6": {
+          "net_usd": 283.94,
+          "return_on_margin_pct": 18.93,
+          "sharpe": 0.2,
+          "max_dd_usd": -1350.44,
+          "trades": 44,
+          "trades_per_month": 7.2,
+          "win_rate_pct": 63.6,
+          "avg_hold_hours": 28.8
+        }
+      },
+      {
+        "name": "ZB_1H_Bollinger120_MeanRev",
+        "all": {
+          "net_usd": 9183.75,
+          "return_on_margin_pct": 218.66,
+          "sharpe": 0.49,
+          "max_dd_usd": -6823.75,
+          "trades": 176,
+          "trades_per_month": 6.2,
+          "win_rate_pct": 55.1,
+          "avg_hold_hours": 32.2
+        },
+        "is": {
+          "net_usd": 5663.75,
+          "return_on_margin_pct": 134.85,
+          "sharpe": 0.55,
+          "max_dd_usd": -6823.75,
+          "trades": 85,
+          "trades_per_month": 6.4,
+          "win_rate_pct": 55.3,
+          "avg_hold_hours": 30.4
+        },
+        "oos": {
+          "net_usd": 3520.0,
+          "return_on_margin_pct": 83.81,
+          "sharpe": 0.42,
+          "max_dd_usd": -5243.75,
+          "trades": 91,
+          "trades_per_month": 6.0,
+          "win_rate_pct": 54.9,
+          "avg_hold_hours": 33.9
+        },
+        "m6": {
+          "net_usd": 1748.75,
+          "return_on_margin_pct": 41.64,
+          "sharpe": 0.43,
+          "max_dd_usd": -4700.0,
+          "trades": 42,
+          "trades_per_month": 6.9,
+          "win_rate_pct": 54.8,
+          "avg_hold_hours": 32.3
+        }
+      },
+      {
+        "name": "ZN_1H_TrendPullback",
+        "all": {
+          "net_usd": -1781.12,
+          "return_on_margin_pct": -77.44,
+          "sharpe": -0.29,
+          "max_dd_usd": -6821.75,
+          "trades": 224,
+          "trades_per_month": 7.9,
+          "win_rate_pct": 49.1,
+          "avg_hold_hours": 10.4
+        },
+        "is": {
+          "net_usd": -300.75,
+          "return_on_margin_pct": -13.08,
+          "sharpe": -0.1,
+          "max_dd_usd": -2659.5,
+          "trades": 103,
+          "trades_per_month": 7.8,
+          "win_rate_pct": 52.4,
+          "avg_hold_hours": 10.6
+        },
+        "oos": {
+          "net_usd": -1480.38,
+          "return_on_margin_pct": -64.36,
+          "sharpe": -0.48,
+          "max_dd_usd": -4192.88,
+          "trades": 121,
+          "trades_per_month": 8.0,
+          "win_rate_pct": 46.3,
+          "avg_hold_hours": 10.3
+        },
+        "m6": {
+          "net_usd": 1081.88,
+          "return_on_margin_pct": 47.04,
+          "sharpe": 0.74,
+          "max_dd_usd": -1835.88,
+          "trades": 47,
+          "trades_per_month": 7.7,
+          "win_rate_pct": 53.2,
+          "avg_hold_hours": 10.3
+        }
+      },
+      {
+        "name": "ZN_1H_DualEMA_Regime",
+        "all": {
+          "net_usd": -11409.38,
+          "return_on_margin_pct": -496.06,
+          "sharpe": -1.08,
+          "max_dd_usd": -15665.75,
+          "trades": 325,
+          "trades_per_month": 11.5,
+          "win_rate_pct": 32.3,
+          "avg_hold_hours": 23.6
+        },
+        "is": {
+          "net_usd": -3853.38,
+          "return_on_margin_pct": -167.54,
+          "sharpe": -0.71,
+          "max_dd_usd": -7327.62,
+          "trades": 151,
+          "trades_per_month": 11.4,
+          "win_rate_pct": 36.4,
+          "avg_hold_hours": 24.0
+        },
+        "oos": {
+          "net_usd": -7556.0,
+          "return_on_margin_pct": -328.52,
+          "sharpe": -1.49,
+          "max_dd_usd": -8972.0,
+          "trades": 174,
+          "trades_per_month": 11.6,
+          "win_rate_pct": 28.7,
+          "avg_hold_hours": 23.2
+        },
+        "m6": {
+          "net_usd": -2880.25,
+          "return_on_margin_pct": -125.23,
+          "sharpe": -1.29,
+          "max_dd_usd": -4221.5,
+          "trades": 71,
+          "trades_per_month": 11.6,
+          "win_rate_pct": 26.8,
+          "avg_hold_hours": 24.1
+        }
+      }
+    ]
+  },
+  "strategy_2": {
+    "selected_pair": "FITE_5s10s",
+    "label_cn": "5s10s FITE曲线 (3 ZF : 2 ZN)",
+    "entry_z": 2.0,
+    "exit_z": 0.25,
+    "stop_z": 3.2,
+    "rt_cost_total_usd": 71.0,
+    "margin_est_usd": 5915.0,
+    "metrics_all": {
+      "net_usd": 4271.5,
+      "return_on_margin_pct": 72.21,
+      "sharpe": 0.34,
+      "max_dd_usd": -5589.81,
+      "trades": 71,
+      "trades_per_month": 1.2,
+      "win_rate_pct": 57.7,
+      "avg_hold_days": 5.6
+    },
+    "metrics_is": {
+      "net_usd": 3043.62,
+      "return_on_margin_pct": 51.46,
+      "sharpe": 0.34,
+      "max_dd_usd": -5589.81,
+      "trades": 44,
+      "trades_per_month": 1.2,
+      "win_rate_pct": 59.1,
+      "avg_hold_days": 5.4
+    },
+    "metrics_oos": {
+      "net_usd": 1227.88,
+      "return_on_margin_pct": 20.76,
+      "sharpe": 0.4,
+      "max_dd_usd": -1798.25,
+      "trades": 27,
+      "trades_per_month": 1.2,
+      "win_rate_pct": 55.6,
+      "avg_hold_days": 6.0
+    },
+    "metrics_6m": {
+      "net_usd": 662.81,
+      "return_on_margin_pct": 11.21,
+      "sharpe": 0.73,
+      "max_dd_usd": -867.88,
+      "trades": 8,
+      "trades_per_month": 1.3,
+      "win_rate_pct": 50.0,
+      "avg_hold_days": 5.2
+    },
+    "ou_half_life_futures_days": 3.55,
+    "ou_half_life_cash_days": 4.96,
+    "dv01_table": [
+      {
+        "symbol": "ZT",
+        "active_contract": "ZTH27",
+        "multiplier_usd": 2000.0,
+        "empirical_dv01_usd_per_bp": 31.81,
+        "yield_r2": 0.838,
+        "round_trip_cost_usd": 12.0
+      },
+      {
+        "symbol": "ZF",
+        "active_contract": "ZFH27",
+        "multiplier_usd": 1000.0,
+        "empirical_dv01_usd_per_bp": 39.1,
+        "yield_r2": 0.91,
+        "round_trip_cost_usd": 11.0
+      },
+      {
+        "symbol": "ZN",
+        "active_contract": "ZNH27",
+        "multiplier_usd": 1000.0,
+        "empirical_dv01_usd_per_bp": 64.56,
+        "yield_r2": 0.881,
+        "round_trip_cost_usd": 19.0
+      },
+      {
+        "symbol": "ZB",
+        "active_contract": "ZBH27",
+        "multiplier_usd": 1000.0,
+        "empirical_dv01_usd_per_bp": 139.07,
+        "yield_r2": 0.876,
+        "round_trip_cost_usd": 35.0
+      }
+    ],
+    "event_study_futures": [
+      {
+        "threshold": 1.5,
+        "n_events": 74,
+        "win_rate_t3_pct": 55.4,
+        "win_rate_t5_pct": 67.6,
+        "win_rate_t10_pct": 64.9,
+        "mean_rev_t5": 199.01,
+        "t_stat_t5": 2.81,
+        "p_value_t5": 0.0031,
+        "median_days_to_half": 4.0,
+        "mean_days_to_half": 5.07,
+        "p75_days_to_half": 6.0,
+        "median_days_to_zone": 6.5,
+        "mean_mae": -417.44
+      },
+      {
+        "threshold": 1.8,
+        "n_events": 61,
+        "win_rate_t3_pct": 52.5,
+        "win_rate_t5_pct": 62.3,
+        "win_rate_t10_pct": 63.9,
+        "mean_rev_t5": 143.95,
+        "t_stat_t5": 2.16,
+        "p_value_t5": 0.0173,
+        "median_days_to_half": 3.0,
+        "mean_days_to_half": 4.52,
+        "p75_days_to_half": 6.0,
+        "median_days_to_zone": 7.0,
+        "mean_mae": -437.12
+      },
+      {
+        "threshold": 2.0,
+        "n_events": 59,
+        "win_rate_t3_pct": 54.2,
+        "win_rate_t5_pct": 64.4,
+        "win_rate_t10_pct": 66.1,
+        "mean_rev_t5": 210.94,
+        "t_stat_t5": 2.95,
+        "p_value_t5": 0.0023,
+        "median_days_to_half": 3.0,
+        "mean_days_to_half": 3.63,
+        "p75_days_to_half": 5.0,
+        "median_days_to_zone": 7.0,
+        "mean_mae": -385.33
+      },
+      {
+        "threshold": 2.5,
+        "n_events": 44,
+        "win_rate_t3_pct": 61.4,
+        "win_rate_t5_pct": 63.6,
+        "win_rate_t10_pct": 70.5,
+        "mean_rev_t5": 215.91,
+        "t_stat_t5": 2.14,
+        "p_value_t5": 0.0192,
+        "median_days_to_half": 2.0,
+        "mean_days_to_half": 3.09,
+        "p75_days_to_half": 4.0,
+        "median_days_to_zone": 7.0,
+        "mean_mae": -368.25
+      }
+    ],
+    "event_study_cash": [
+      {
+        "threshold": 1.5,
+        "n_events": 73,
+        "win_rate_t3_pct": 54.8,
+        "win_rate_t5_pct": 52.1,
+        "win_rate_t10_pct": 53.4,
+        "mean_rev_t5": 0.67,
+        "t_stat_t5": 1.59,
+        "p_value_t5": 0.0582,
+        "median_days_to_half": 4.0,
+        "mean_days_to_half": 4.81,
+        "p75_days_to_half": 7.0,
+        "median_days_to_zone": 6.0,
+        "mean_mae": -4.32
+      },
+      {
+        "threshold": 2.0,
+        "n_events": 54,
+        "win_rate_t3_pct": 55.6,
+        "win_rate_t5_pct": 57.4,
+        "win_rate_t10_pct": 53.7,
+        "mean_rev_t5": 0.69,
+        "t_stat_t5": 1.4,
+        "p_value_t5": 0.0837,
+        "median_days_to_half": 3.0,
+        "mean_days_to_half": 4.19,
+        "p75_days_to_half": 5.75,
+        "median_days_to_zone": 8.0,
+        "mean_mae": -4.59
+      },
+      {
+        "threshold": 2.5,
+        "n_events": 39,
+        "win_rate_t3_pct": 56.4,
+        "win_rate_t5_pct": 51.3,
+        "win_rate_t10_pct": 51.3,
+        "mean_rev_t5": 0.36,
+        "t_stat_t5": 0.74,
+        "p_value_t5": 0.232,
+        "median_days_to_half": 3.0,
+        "mean_days_to_half": 3.79,
+        "p75_days_to_half": 4.0,
+        "median_days_to_zone": 9.0,
+        "mean_mae": -4.64
+      }
+    ],
+    "all_pairs_summary": [
+      {
+        "pair_id": "FITE_5s10s",
+        "entry_z": 2.0,
+        "all": {
+          "net_usd": 4271.5,
+          "return_on_margin_pct": 72.21,
+          "sharpe": 0.34,
+          "max_dd_usd": -5589.81,
+          "trades": 71,
+          "trades_per_month": 1.2,
+          "win_rate_pct": 57.7,
+          "avg_hold_days": 5.6
+        },
+        "is": {
+          "net_usd": 3043.62,
+          "return_on_margin_pct": 51.46,
+          "sharpe": 0.34,
+          "max_dd_usd": -5589.81,
+          "trades": 44,
+          "trades_per_month": 1.2,
+          "win_rate_pct": 59.1,
+          "avg_hold_days": 5.4
+        },
+        "oos": {
+          "net_usd": 1227.88,
+          "return_on_margin_pct": 20.76,
+          "sharpe": 0.4,
+          "max_dd_usd": -1798.25,
+          "trades": 27,
+          "trades_per_month": 1.2,
+          "win_rate_pct": 55.6,
+          "avg_hold_days": 6.0
+        },
+        "m6": {
+          "net_usd": 662.81,
+          "return_on_margin_pct": 11.21,
+          "sharpe": 0.73,
+          "max_dd_usd": -867.88,
+          "trades": 8,
+          "trades_per_month": 1.3,
+          "win_rate_pct": 50.0,
+          "avg_hold_days": 5.2
+        }
+      },
+      {
+        "pair_id": "NOB_10s30s",
+        "entry_z": 1.75,
+        "all": {
+          "net_usd": 2014.25,
+          "return_on_margin_pct": 35.21,
+          "sharpe": 0.11,
+          "max_dd_usd": -9149.25,
+          "trades": 79,
+          "trades_per_month": 1.3,
+          "win_rate_pct": 54.4,
+          "avg_hold_days": 6.6
+        },
+        "is": {
+          "net_usd": -1306.0,
+          "return_on_margin_pct": -22.83,
+          "sharpe": -0.11,
+          "max_dd_usd": -7039.5,
+          "trades": 47,
+          "trades_per_month": 1.3,
+          "win_rate_pct": 48.9,
+          "avg_hold_days": 6.5
+        },
+        "oos": {
+          "net_usd": 3320.25,
+          "return_on_margin_pct": 58.05,
+          "sharpe": 0.57,
+          "max_dd_usd": -3058.0,
+          "trades": 32,
+          "trades_per_month": 1.4,
+          "win_rate_pct": 62.5,
+          "avg_hold_days": 6.8
+        },
+        "m6": {
+          "net_usd": 827.25,
+          "return_on_margin_pct": 14.46,
+          "sharpe": 0.54,
+          "max_dd_usd": -2901.25,
+          "trades": 11,
+          "trades_per_month": 1.8,
+          "win_rate_pct": 63.6,
+          "avg_hold_days": 6.5
+        }
+      },
+      {
+        "pair_id": "TUT_2s10s",
+        "entry_z": 1.75,
+        "all": {
+          "net_usd": -3934.38,
+          "return_on_margin_pct": -123.53,
+          "sharpe": -0.28,
+          "max_dd_usd": -9279.38,
+          "trades": 87,
+          "trades_per_month": 1.5,
+          "win_rate_pct": 43.7,
+          "avg_hold_days": 6.7
+        },
+        "is": {
+          "net_usd": -2974.25,
+          "return_on_margin_pct": -93.38,
+          "sharpe": -0.3,
+          "max_dd_usd": -6216.0,
+          "trades": 51,
+          "trades_per_month": 1.4,
+          "win_rate_pct": 43.1,
+          "avg_hold_days": 7.1
+        },
+        "oos": {
+          "net_usd": -960.12,
+          "return_on_margin_pct": -30.15,
+          "sharpe": -0.26,
+          "max_dd_usd": -3555.38,
+          "trades": 36,
+          "trades_per_month": 1.6,
+          "win_rate_pct": 44.4,
+          "avg_hold_days": 6.0
+        },
+        "m6": {
+          "net_usd": 1890.25,
+          "return_on_margin_pct": 59.35,
+          "sharpe": 1.68,
+          "max_dd_usd": -1011.75,
+          "trades": 12,
+          "trades_per_month": 2.0,
+          "win_rate_pct": 66.7,
+          "avg_hold_days": 5.7
+        }
+      },
+      {
+        "pair_id": "NOB_10s30s",
+        "entry_z": 1.5,
+        "all": {
+          "net_usd": 5512.75,
+          "return_on_margin_pct": 96.38,
+          "sharpe": 0.29,
+          "max_dd_usd": -8021.75,
+          "trades": 97,
+          "trades_per_month": 1.6,
+          "win_rate_pct": 59.8,
+          "avg_hold_days": 6.4
+        },
+        "is": {
+          "net_usd": 4891.0,
+          "return_on_margin_pct": 85.51,
+          "sharpe": 0.38,
+          "max_dd_usd": -5055.25,
+          "trades": 58,
+          "trades_per_month": 1.6,
+          "win_rate_pct": 58.6,
+          "avg_hold_days": 6.2
+        },
+        "oos": {
+          "net_usd": 621.75,
+          "return_on_margin_pct": 10.87,
+          "sharpe": 0.1,
+          "max_dd_usd": -5110.25,
+          "trades": 39,
+          "trades_per_month": 1.7,
+          "win_rate_pct": 61.5,
+          "avg_hold_days": 6.7
+        },
+        "m6": {
+          "net_usd": -881.25,
+          "return_on_margin_pct": -15.41,
+          "sharpe": -0.5,
+          "max_dd_usd": -4032.0,
+          "trades": 13,
+          "trades_per_month": 2.1,
+          "win_rate_pct": 53.8,
+          "avg_hold_days": 6.7
+        }
+      },
+      {
+        "pair_id": "FITE_5s10s",
+        "entry_z": 1.5,
+        "all": {
+          "net_usd": -397.44,
+          "return_on_margin_pct": -6.72,
+          "sharpe": -0.03,
+          "max_dd_usd": -7187.0,
+          "trades": 106,
+          "trades_per_month": 1.8,
+          "win_rate_pct": 57.5,
+          "avg_hold_days": 5.4
+        },
+        "is": {
+          "net_usd": -720.12,
+          "return_on_margin_pct": -12.17,
+          "sharpe": -0.07,
+          "max_dd_usd": -7187.0,
+          "trades": 64,
+          "trades_per_month": 1.8,
+          "win_rate_pct": 54.7,
+          "avg_hold_days": 5.4
+        },
+        "oos": {
+          "net_usd": 322.69,
+          "return_on_margin_pct": 5.46,
+          "sharpe": 0.09,
+          "max_dd_usd": -2581.56,
+          "trades": 42,
+          "trades_per_month": 1.8,
+          "win_rate_pct": 61.9,
+          "avg_hold_days": 5.5
+        },
+        "m6": {
+          "net_usd": 328.38,
+          "return_on_margin_pct": 5.55,
+          "sharpe": 0.31,
+          "max_dd_usd": -1063.88,
+          "trades": 11,
+          "trades_per_month": 1.8,
+          "win_rate_pct": 63.6,
+          "avg_hold_days": 5.3
+        }
+      },
+      {
+        "pair_id": "TUT_2s10s",
+        "entry_z": 2.0,
+        "all": {
+          "net_usd": -3123.25,
+          "return_on_margin_pct": -98.06,
+          "sharpe": -0.24,
+          "max_dd_usd": -9494.0,
+          "trades": 69,
+          "trades_per_month": 1.2,
+          "win_rate_pct": 44.9,
+          "avg_hold_days": 7.0
+        },
+        "is": {
+          "net_usd": -2286.38,
+          "return_on_margin_pct": -71.79,
+          "sharpe": -0.25,
+          "max_dd_usd": -6942.38,
+          "trades": 39,
+          "trades_per_month": 1.1,
+          "win_rate_pct": 48.7,
+          "avg_hold_days": 7.9
+        },
+        "oos": {
+          "net_usd": -836.88,
+          "return_on_margin_pct": -26.28,
+          "sharpe": -0.24,
+          "max_dd_usd": -2961.75,
+          "trades": 30,
+          "trades_per_month": 1.3,
+          "win_rate_pct": 40.0,
+          "avg_hold_days": 5.8
+        },
+        "m6": {
+          "net_usd": 1150.12,
+          "return_on_margin_pct": 36.11,
+          "sharpe": 1.12,
+          "max_dd_usd": -1011.75,
+          "trades": 9,
+          "trades_per_month": 1.5,
+          "win_rate_pct": 55.6,
+          "avg_hold_days": 5.9
+        }
+      },
+      {
+        "pair_id": "TUT_2s10s",
+        "entry_z": 1.5,
+        "all": {
+          "net_usd": -3970.0,
+          "return_on_margin_pct": -124.65,
+          "sharpe": -0.26,
+          "max_dd_usd": -9123.5,
+          "trades": 102,
+          "trades_per_month": 1.7,
+          "win_rate_pct": 46.1,
+          "avg_hold_days": 6.6
+        },
+        "is": {
+          "net_usd": -2296.75,
+          "return_on_margin_pct": -72.11,
+          "sharpe": -0.22,
+          "max_dd_usd": -5446.88,
+          "trades": 58,
+          "trades_per_month": 1.6,
+          "win_rate_pct": 46.6,
+          "avg_hold_days": 6.9
+        },
+        "oos": {
+          "net_usd": -1673.25,
+          "return_on_margin_pct": -52.54,
+          "sharpe": -0.4,
+          "max_dd_usd": -4473.5,
+          "trades": 44,
+          "trades_per_month": 1.9,
+          "win_rate_pct": 45.5,
+          "avg_hold_days": 6.1
+        },
+        "m6": {
+          "net_usd": 1210.5,
+          "return_on_margin_pct": 38.01,
+          "sharpe": 0.98,
+          "max_dd_usd": -1371.12,
+          "trades": 14,
+          "trades_per_month": 2.3,
+          "win_rate_pct": 57.1,
+          "avg_hold_days": 5.5
+        }
+      },
+      {
+        "pair_id": "FITE_5s10s",
+        "entry_z": 1.75,
+        "all": {
+          "net_usd": -1957.56,
+          "return_on_margin_pct": -33.09,
+          "sharpe": -0.14,
+          "max_dd_usd": -7282.12,
+          "trades": 86,
+          "trades_per_month": 1.4,
+          "win_rate_pct": 54.7,
+          "avg_hold_days": 5.8
+        },
+        "is": {
+          "net_usd": -1347.44,
+          "return_on_margin_pct": -22.78,
+          "sharpe": -0.13,
+          "max_dd_usd": -7282.12,
+          "trades": 56,
+          "trades_per_month": 1.5,
+          "win_rate_pct": 53.6,
+          "avg_hold_days": 5.5
+        },
+        "oos": {
+          "net_usd": -610.12,
+          "return_on_margin_pct": -10.31,
+          "sharpe": -0.19,
+          "max_dd_usd": -2713.88,
+          "trades": 30,
+          "trades_per_month": 1.3,
+          "win_rate_pct": 56.7,
+          "avg_hold_days": 6.3
+        },
+        "m6": {
+          "net_usd": 169.94,
+          "return_on_margin_pct": 2.87,
+          "sharpe": 0.17,
+          "max_dd_usd": -1097.88,
+          "trades": 9,
+          "trades_per_month": 1.5,
+          "win_rate_pct": 55.6,
+          "avg_hold_days": 5.2
+        }
+      },
+      {
+        "pair_id": "NOB_10s30s",
+        "entry_z": 2.0,
+        "all": {
+          "net_usd": 2546.5,
+          "return_on_margin_pct": 44.52,
+          "sharpe": 0.15,
+          "max_dd_usd": -9055.0,
+          "trades": 67,
+          "trades_per_month": 1.1,
+          "win_rate_pct": 55.2,
+          "avg_hold_days": 7.0
+        },
+        "is": {
+          "net_usd": -1576.25,
+          "return_on_margin_pct": -27.56,
+          "sharpe": -0.14,
+          "max_dd_usd": -7325.25,
+          "trades": 40,
+          "trades_per_month": 1.1,
+          "win_rate_pct": 50.0,
+          "avg_hold_days": 7.0
+        },
+        "oos": {
+          "net_usd": 4122.75,
+          "return_on_margin_pct": 72.08,
+          "sharpe": 0.76,
+          "max_dd_usd": -2328.75,
+          "trades": 27,
+          "trades_per_month": 1.2,
+          "win_rate_pct": 63.0,
+          "avg_hold_days": 7.0
+        },
+        "m6": {
+          "net_usd": 1004.5,
+          "return_on_margin_pct": 17.56,
+          "sharpe": 0.73,
+          "max_dd_usd": -2172.0,
+          "trades": 9,
+          "trades_per_month": 1.5,
+          "win_rate_pct": 66.7,
+          "avg_hold_days": 7.2
+        }
+      }
+    ]
+  },
+  "strategy_3": {
+    "selected": "ZN_RealYield_TermPrem_Flow",
+    "symbol": "ZN",
+    "active_contract": "ZNH27",
+    "metrics_all": {
+      "net_usd": 10176.75,
+      "return_on_margin_pct": 442.47,
+      "sharpe": 0.56,
+      "max_dd_usd": -4766.88,
+      "trades": 68,
+      "trades_per_month": 1.3,
+      "win_rate_pct": 55.9,
+      "avg_hold_days": 5.4
+    },
+    "metrics_is": {
+      "net_usd": 2308.62,
+      "return_on_margin_pct": 100.38,
+      "sharpe": 0.19,
+      "max_dd_usd": -4766.88,
+      "trades": 40,
+      "trades_per_month": 1.3,
+      "win_rate_pct": 50.0,
+      "avg_hold_days": 5.5
+    },
+    "metrics_oos": {
+      "net_usd": 7868.12,
+      "return_on_margin_pct": 342.09,
+      "sharpe": 1.42,
+      "max_dd_usd": -1944.25,
+      "trades": 28,
+      "trades_per_month": 1.2,
+      "win_rate_pct": 64.3,
+      "avg_hold_days": 5.1
+    },
+    "metrics_6m": {
+      "net_usd": 1842.5,
+      "return_on_margin_pct": 80.11,
+      "sharpe": 1.56,
+      "max_dd_usd": -790.75,
+      "trades": 5,
+      "trades_per_month": 0.8,
+      "win_rate_pct": 60.0,
+      "avg_hold_days": 4.8
+    },
+    "candidates": [
+      {
+        "name": "ZN_RealYield_TermPrem_Flow",
+        "all": {
+          "net_usd": 10176.75,
+          "return_on_margin_pct": 442.47,
+          "sharpe": 0.56,
+          "max_dd_usd": -4766.88,
+          "trades": 68,
+          "trades_per_month": 1.3,
+          "win_rate_pct": 55.9,
+          "avg_hold_days": 5.4
+        },
+        "is": {
+          "net_usd": 2308.62,
+          "return_on_margin_pct": 100.38,
+          "sharpe": 0.19,
+          "max_dd_usd": -4766.88,
+          "trades": 40,
+          "trades_per_month": 1.3,
+          "win_rate_pct": 50.0,
+          "avg_hold_days": 5.5
+        },
+        "oos": {
+          "net_usd": 7868.12,
+          "return_on_margin_pct": 342.09,
+          "sharpe": 1.42,
+          "max_dd_usd": -1944.25,
+          "trades": 28,
+          "trades_per_month": 1.2,
+          "win_rate_pct": 64.3,
+          "avg_hold_days": 5.1
+        },
+        "m6": {
+          "net_usd": 1842.5,
+          "return_on_margin_pct": 80.11,
+          "sharpe": 1.56,
+          "max_dd_usd": -790.75,
+          "trades": 5,
+          "trades_per_month": 0.8,
+          "win_rate_pct": 60.0,
+          "avg_hold_days": 4.8
+        }
+      },
+      {
+        "name": "ZN_RealYield_TermPrem_Active",
+        "all": {
+          "net_usd": 8713.12,
+          "return_on_margin_pct": 378.83,
+          "sharpe": 0.45,
+          "max_dd_usd": -6181.5,
+          "trades": 85,
+          "trades_per_month": 1.6,
+          "win_rate_pct": 56.5,
+          "avg_hold_days": 5.3
+        },
+        "is": {
+          "net_usd": 203.5,
+          "return_on_margin_pct": 8.85,
+          "sharpe": 0.02,
+          "max_dd_usd": -6181.5,
+          "trades": 48,
+          "trades_per_month": 1.6,
+          "win_rate_pct": 52.1,
+          "avg_hold_days": 5.4
+        },
+        "oos": {
+          "net_usd": 8509.62,
+          "return_on_margin_pct": 369.98,
+          "sharpe": 1.33,
+          "max_dd_usd": -2475.5,
+          "trades": 37,
+          "trades_per_month": 1.6,
+          "win_rate_pct": 62.2,
+          "avg_hold_days": 5.2
+        },
+        "m6": {
+          "net_usd": 679.5,
+          "return_on_margin_pct": 29.54,
+          "sharpe": 0.53,
+          "max_dd_usd": -1819.88,
+          "trades": 7,
+          "trades_per_month": 1.1,
+          "win_rate_pct": 57.1,
+          "avg_hold_days": 5.1
+        }
+      },
+      {
+        "name": "ZF_RealYield_TermPrem_Flow",
+        "all": {
+          "net_usd": 5150.75,
+          "return_on_margin_pct": 343.38,
+          "sharpe": 0.42,
+          "max_dd_usd": -3290.0,
+          "trades": 63,
+          "trades_per_month": 1.2,
+          "win_rate_pct": 57.1,
+          "avg_hold_days": 5.6
+        },
+        "is": {
+          "net_usd": 3509.38,
+          "return_on_margin_pct": 233.96,
+          "sharpe": 0.43,
+          "max_dd_usd": -2780.12,
+          "trades": 37,
+          "trades_per_month": 1.2,
+          "win_rate_pct": 56.8,
+          "avg_hold_days": 5.8
+        },
+        "oos": {
+          "net_usd": 1641.38,
+          "return_on_margin_pct": 109.42,
+          "sharpe": 0.45,
+          "max_dd_usd": -1423.62,
+          "trades": 26,
+          "trades_per_month": 1.1,
+          "win_rate_pct": 57.7,
+          "avg_hold_days": 5.4
+        },
+        "m6": {
+          "net_usd": 334.75,
+          "return_on_margin_pct": 22.32,
+          "sharpe": 0.38,
+          "max_dd_usd": -901.06,
+          "trades": 7,
+          "trades_per_month": 1.1,
+          "win_rate_pct": 57.1,
+          "avg_hold_days": 5.6
+        }
+      },
+      {
+        "name": "ZN_Macro_Full_Ensemble",
+        "all": {
+          "net_usd": -3240.88,
+          "return_on_margin_pct": -140.91,
+          "sharpe": -0.18,
+          "max_dd_usd": -10727.5,
+          "trades": 76,
+          "trades_per_month": 1.4,
+          "win_rate_pct": 47.4,
+          "avg_hold_days": 4.7
+        },
+        "is": {
+          "net_usd": -7461.62,
+          "return_on_margin_pct": -324.42,
+          "sharpe": -0.62,
+          "max_dd_usd": -10727.5,
+          "trades": 46,
+          "trades_per_month": 1.5,
+          "win_rate_pct": 45.7,
+          "avg_hold_days": 4.7
+        },
+        "oos": {
+          "net_usd": 4220.75,
+          "return_on_margin_pct": 183.51,
+          "sharpe": 0.79,
+          "max_dd_usd": -2185.38,
+          "trades": 30,
+          "trades_per_month": 1.3,
+          "win_rate_pct": 50.0,
+          "avg_hold_days": 4.8
+        },
+        "m6": {
+          "net_usd": 323.5,
+          "return_on_margin_pct": 14.07,
+          "sharpe": 0.3,
+          "max_dd_usd": -1341.62,
+          "trades": 6,
+          "trades_per_month": 1.0,
+          "win_rate_pct": 50.0,
+          "avg_hold_days": 5.0
+        }
+      }
+    ]
+  },
+  "portfolio": {
+    "start_date": "2024-07-19",
+    "net_usd": 15367.12,
+    "sharpe": 1.25,
+    "max_dd_usd": -3930.62,
+    "correlation": {
+      "S1_Tech1H": {
+        "S1_Tech1H": 1.0,
+        "S2_CurveNeutral": -0.01,
+        "S3_Macro": 0.08
+      },
+      "S2_CurveNeutral": {
+        "S1_Tech1H": -0.01,
+        "S2_CurveNeutral": 1.0,
+        "S3_Macro": 0.099
+      },
+      "S3_Macro": {
+        "S1_Tech1H": 0.08,
+        "S2_CurveNeutral": 0.099,
+        "S3_Macro": 1.0
+      }
+    },
+    "rolling_1m_mandate": {
+      "S1_Tech1H": {
+        "windows_count": 601,
+        "median_1m_usd": 336.38,
+        "mean_1m_usd": 285.67,
+        "win_1m_pct": 70.0,
+        "p05_1m_usd": -964.5,
+        "p95_1m_usd": 1517.12
+      },
+      "S2_CurveNeutral": {
+        "windows_count": 601,
+        "median_1m_usd": 22.75,
+        "mean_1m_usd": 52.07,
+        "win_1m_pct": 51.6,
+        "p05_1m_usd": -637.75,
+        "p95_1m_usd": 681.88
+      },
+      "S3_Macro": {
+        "windows_count": 601,
+        "median_1m_usd": 0.0,
+        "mean_1m_usd": 220.45,
+        "win_1m_pct": 49.4,
+        "p05_1m_usd": -887.88,
+        "p95_1m_usd": 1856.0
+      },
+      "Portfolio_Total": {
+        "windows_count": 601,
+        "median_1m_usd": 506.38,
+        "mean_1m_usd": 558.2,
+        "win_1m_pct": 66.7,
+        "p05_1m_usd": -1073.38,
+        "p95_1m_usd": 2512.62
+      }
+    }
+  }
+}

@@ -1,0 +1,415 @@
+"""Strategy 3: Fixed-Income Fundamental Valuation, Institutional Flow & Macro News Strategy.
+
+Combines stationary, economically grounded fixed-income fundamental signals (all strictly causal,
+zero lookahead) targeting 3-6 day holding periods (~1.5-2.5 trades/month for a 1-month mandate):
+1. Term-Premium Overshoot vs Fed Policy 2Y Anchor (tp_z):
+   - 10Y - 0.75*2Y (or 5Y - 0.85*2Y) 30d causal Z-score. Captures long-end yield overshoot
+     relative to market-priced Fed policy path.
+2. Official TIPS Real-Yield Value (real_z):
+   - Treasury.gov Real 10Y / 5Y yield 30d causal Z-score. High real yields tighten financial
+     conditions and attract institutional real-money buying.
+3. Institutional Month-End Index Rebalance & Mid-Month Coupon Auction Supply (inst_calendar_flow):
+   - Deterministic calendar effect: Bloomberg Barclays bond index duration extension in last 4
+     business days / first 2 business days (+0.55), vs mid-month 10Y/30Y supply concession (-0.40).
+4. Stationary 5-Day Cross-Asset Macro Ridge Residual (cross_asset_resid_z):
+   - Rolling 120-day causal Ridge regression predicting 5d yield change from 5d changes in
+     WTI Crude, Copper/Gold, HYG/LQD credit, DXY, S&P500, VIX, and 10Y Breakeven.
+5. Live Fed & US Treasury RSS News Sentiment Overlay + Macro Event Risk Calendar.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, List, Tuple
+
+import numpy as np
+import pandas as pd
+from sklearn.linear_model import Ridge
+from sklearn.preprocessing import StandardScaler
+
+from src.contracts import format_price_dual, get_spec
+
+
+@dataclass
+class MacroConfig:
+    name: str
+    symbol: str
+    mode: str  # 'real_tp_flow' | 'macro_ensemble'
+    entry_thresh: float
+    exit_thresh: float
+    max_hold_days: int
+    stop_atr_mult: float = 3.5
+
+
+MACRO_CANDIDATES: List[MacroConfig] = [
+    MacroConfig(
+        name="ZN_RealYield_TermPrem_Flow",
+        symbol="ZN",
+        mode="real_tp_flow",
+        entry_thresh=1.30,
+        exit_thresh=0.10,
+        max_hold_days=6,
+        stop_atr_mult=3.5,
+    ),
+    MacroConfig(
+        name="ZN_RealYield_TermPrem_Active",
+        symbol="ZN",
+        mode="real_tp_flow",
+        entry_thresh=1.10,
+        exit_thresh=0.10,
+        max_hold_days=6,
+        stop_atr_mult=3.5,
+    ),
+    MacroConfig(
+        name="ZF_RealYield_TermPrem_Flow",
+        symbol="ZF",
+        mode="real_tp_flow",
+        entry_thresh=1.30,
+        exit_thresh=0.10,
+        max_hold_days=6,
+        stop_atr_mult=3.5,
+    ),
+    MacroConfig(
+        name="ZN_Macro_Full_Ensemble",
+        symbol="ZN",
+        mode="macro_ensemble",
+        entry_thresh=1.15,
+        exit_thresh=0.05,
+        max_hold_days=5,
+        stop_atr_mult=3.5,
+    ),
+]
+
+
+def build_macro_feature_matrix(
+    daily_raw: Dict[str, pd.DataFrame],
+    daily_futures: Dict[str, pd.DataFrame],
+    treasury_gov: pd.DataFrame,
+    target_symbol: str = "ZN",
+) -> Tuple[pd.DataFrame, Dict[str, object]]:
+    """Construct aligned, forward-filled-only daily fundamental dataset and audit missing values."""
+    fut = daily_futures[target_symbol][["adj_close", "raw_close", "adj_high", "adj_low", "clean_diff"]].copy()
+    idx = fut.index
+
+    raw_series = {
+        "y2": treasury_gov["nom_2y"] if "nom_2y" in treasury_gov else pd.Series(np.nan, index=idx),
+        "y5": treasury_gov["nom_5y"] if "nom_5y" in treasury_gov else daily_raw["FVX"]["close"],
+        "y10": treasury_gov["nom_10y"] if "nom_10y" in treasury_gov else daily_raw["TNX"]["close"],
+        "real5": treasury_gov["real_5y"] if "real_5y" in treasury_gov else pd.Series(np.nan, index=idx),
+        "real10": treasury_gov["real_10y"] if "real_10y" in treasury_gov else pd.Series(np.nan, index=idx),
+        "be10": treasury_gov["be_10y"] if "be_10y" in treasury_gov else pd.Series(np.nan, index=idx),
+        "oil": daily_raw["CL"]["close"],
+        "copper": daily_raw["HG"]["close"],
+        "gold": daily_raw["GC"]["close"],
+        "dxy": daily_raw["DXY"]["close"],
+        "vix": daily_raw["VIX"]["close"],
+        "spx": daily_raw["SPX"]["close"],
+        "hyg": daily_raw["HYG"]["close"],
+        "lqd": daily_raw["LQD"]["close"],
+    }
+
+    df = fut.copy()
+    for col, s in raw_series.items():
+        df[col] = s.reindex(idx).ffill()
+
+    audit_pre = {k: int(v) for k, v in df.isna().sum().to_dict().items() if v > 0}
+    df = df.dropna(subset=["y2", "y5", "y10", "real5", "real10", "be10", "oil", "copper", "gold", "dxy", "vix", "spx", "hyg", "lqd"])
+
+    # 20-day ATR on adjusted futures for catastrophe stop sizing
+    tr = pd.concat(
+        [
+            df["adj_high"] - df["adj_low"],
+            (df["adj_high"] - df["adj_close"].shift(1)).abs(),
+            (df["adj_low"] - df["adj_close"].shift(1)).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    df["atr_1d"] = tr.ewm(span=20, adjust=False).mean()
+
+    # 1. Term-Premium Overshoot vs Fed 2Y Policy Anchor (causal 30d Z-score)
+    tp_spread = (df["y10"] - 0.75 * df["y2"]) if target_symbol == "ZN" else (df["y5"] - 0.85 * df["y2"])
+    df["tp_z"] = (
+        (tp_spread - tp_spread.rolling(30, min_periods=15).mean().shift(1))
+        / tp_spread.rolling(30, min_periods=15).std(ddof=1).shift(1).replace(0, np.nan)
+    ).clip(-3.5, 3.5)
+
+    # 2. Official TIPS Real Yield Value (causal 30d Z-score)
+    real_col = "real10" if target_symbol == "ZN" else "real5"
+    df["real_z"] = (
+        (df[real_col] - df[real_col].rolling(30, min_periods=15).mean().shift(1))
+        / df[real_col].rolling(30, min_periods=15).std(ddof=1).shift(1).replace(0, np.nan)
+    ).clip(-3.5, 3.5)
+
+    # 3. Deterministic Institutional Month-End Rebalance & Mid-Month Coupon Supply Flow
+    dates_d = df.index.values.astype("datetime64[D]")
+    me_d = (df.index + pd.offsets.MonthEnd(0)).values.astype("datetime64[D]")
+    ms_d = (df.index - pd.offsets.MonthBegin(1)).values.astype("datetime64[D]")
+    bdays_left = np.busday_count(dates_d, me_d)
+    bdays_into = np.busday_count(ms_d, dates_d)
+    df["inst_calendar_flow"] = np.where(
+        (bdays_left <= 3) | (bdays_into <= 1),
+        0.55,
+        np.where((df.index.day >= 8) & (df.index.day <= 11), -0.40, 0.0),
+    )
+
+    # 4. Stationary 5-Day Cross-Asset Macro Ridge Residual (causal 120d rolling window)
+    df["cu_au"] = np.log(df["copper"] / df["gold"])
+    df["hyg_lqd"] = np.log(df["hyg"] / df["lqd"])
+    df["log_oil"] = np.log(df["oil"].clip(lower=1.0))
+    df["log_dxy"] = np.log(df["dxy"])
+    df["log_spx"] = np.log(df["spx"])
+    df["log_vix"] = np.log(df["vix"])
+
+    y_col = "y10" if target_symbol == "ZN" else "y5"
+    y_d5 = df[y_col].diff(5)
+    X_df = pd.DataFrame(
+        {
+            "doil": df["log_oil"].diff(5),
+            "dcuau": df["cu_au"].diff(5),
+            "dhyg": df["hyg_lqd"].diff(5),
+            "ddxy": df["log_dxy"].diff(5),
+            "dspx": df["log_spx"].diff(5),
+            "dvix": df["log_vix"].diff(5),
+            "dbe": df["be10"].diff(5),
+        }
+    ).dropna()
+
+    common_idx = X_df.index.intersection(y_d5.dropna().index)
+    X_arr = X_df.loc[common_idx].values
+    y_arr = y_d5.loc[common_idx].values
+    resid_z = pd.Series(np.nan, index=df.index)
+    pred_d5 = pd.Series(np.nan, index=df.index)
+
+    win = 120
+    for t in range(win, len(common_idx)):
+        sc = StandardScaler()
+        Xt = sc.fit_transform(X_arr[t - win : t])
+        rg = Ridge(alpha=10.0).fit(Xt, y_arr[t - win : t])
+        rt = y_arr[t - win : t] - rg.predict(Xt)
+        sd = max(float(np.std(rt, ddof=1)), 0.02)
+        p_t = float(rg.predict(sc.transform(X_arr[t : t + 1]))[0])
+        pred_d5.loc[common_idx[t]] = p_t
+        resid_z.loc[common_idx[t]] = (y_arr[t] - p_t) / sd
+
+    df["cross_asset_resid_z"] = resid_z.clip(-3.5, 3.5)
+    df["fv_yield_pred"] = df[y_col].shift(5) + pred_d5
+    df["actual_yield"] = df[y_col]
+
+    # Composite Scores
+    df["score_real_tp_flow"] = 0.45 * df["tp_z"] + 0.35 * df["real_z"] + df["inst_calendar_flow"]
+    df["score_macro_ensemble"] = (
+        0.40 * df["tp_z"]
+        + 0.30 * df["real_z"]
+        + 0.20 * df["cross_asset_resid_z"]
+        + df["inst_calendar_flow"]
+    )
+
+    clean_df = df.dropna(subset=["score_real_tp_flow", "score_macro_ensemble", "fv_yield_pred"]).copy()
+    audit_info = {"pre_drop_nulls": audit_pre, "final_rows": len(clean_df)}
+    return clean_df, audit_info
+
+
+def backtest_macro_strategy(
+    daily_raw: Dict[str, pd.DataFrame],
+    daily_futures: Dict[str, pd.DataFrame],
+    treasury_gov: pd.DataFrame,
+    cfg: MacroConfig,
+    lots: int = 1,
+    is_split_date: str = "2025-01-01",
+    last_6m_date: str = "2026-06-01",
+) -> Dict[str, object]:
+    df, audit = build_macro_feature_matrix(daily_raw, daily_futures, treasury_gov, target_symbol=cfg.symbol)
+    spec = get_spec(cfg.symbol)
+    n = len(df)
+    signal_col = "score_real_tp_flow" if cfg.mode == "real_tp_flow" else "score_macro_ensemble"
+    sig_vals = df[signal_col].values
+    closes = df["adj_close"].values
+    atrs = df["atr_1d"].values
+    diffs = df["clean_diff"].values
+
+    pos_arr = np.zeros(n, dtype=float)
+    stop_arr = np.full(n, np.nan)
+    pnl_gross = np.zeros(n, dtype=float)
+    costs = np.zeros(n, dtype=float)
+    trade_log: List[Dict[str, object]] = []
+
+    pos = 0
+    entry_idx = -1
+    stop_px = np.nan
+    half_rt = 0.5 * spec.round_trip_cost_usd * lots
+
+    for t in range(1, n):
+        if pos != 0:
+            pnl_gross[t] = pos * diffs[t] * spec.multiplier_usd * lots
+
+        s = sig_vals[t]
+        c = closes[t]
+        a = max(atrs[t], spec.tick_size * 4)
+        held = t - entry_idx if pos != 0 else 0
+        new_pos = pos
+
+        if pos == 1:
+            if c <= stop_px or s <= cfg.exit_thresh or held >= cfg.max_hold_days:
+                new_pos = 0
+        elif pos == -1:
+            if c >= stop_px or s >= -cfg.exit_thresh or held >= cfg.max_hold_days:
+                new_pos = 0
+
+        if new_pos == 0 and pos == 0:
+            if s >= cfg.entry_thresh:
+                new_pos = 1
+            elif s <= -cfg.entry_thresh:
+                new_pos = -1
+
+        if new_pos != pos:
+            costs[t] = abs(new_pos - pos) * half_rt
+            if pos != 0:
+                trade_log.append(
+                    {
+                        "entry_date": str(df.index[entry_idx])[:10],
+                        "exit_date": str(df.index[t])[:10],
+                        "side": "LONG" if pos == 1 else "SHORT",
+                        "hold_days": held,
+                        "net_usd": round(float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots), 2),
+                    }
+                )
+            if new_pos != 0:
+                entry_idx = t
+                stop_px = c - cfg.stop_atr_mult * a if new_pos == 1 else c + cfg.stop_atr_mult * a
+            else:
+                stop_px = np.nan
+
+        pos = new_pos
+        pos_arr[t] = pos
+        stop_arr[t] = stop_px
+
+    df = df.copy()
+    df["signal_score"] = sig_vals
+    df["position"] = pos_arr
+    df["stop_level"] = stop_arr
+    df["pnl_gross"] = pnl_gross
+    df["cost"] = costs
+    df["net_pnl"] = pnl_gross - costs
+    df["cum_net_usd"] = df["net_pnl"].cumsum()
+
+    def _metrics(sub: pd.DataFrame, sub_tr: List[Dict[str, object]]) -> Dict[str, object]:
+        tot = float(sub["net_pnl"].sum())
+        m = float(sub["net_pnl"].mean()) if len(sub) > 5 else 0.0
+        s = float(sub["net_pnl"].std(ddof=1)) if len(sub) > 5 else 1.0
+        sharpe = (m / s) * np.sqrt(252.0) if s > 1e-9 else 0.0
+        eq = sub["net_pnl"].cumsum()
+        mdd = float((eq - eq.cummax()).min())
+        wins = [x for x in sub_tr if x["net_usd"] > 0]
+        months = max(1.0, (sub.index[-1] - sub.index[0]).days / 30.44)
+        return {
+            "net_usd": round(tot, 2),
+            "return_on_margin_pct": round(100.0 * tot / (spec.initial_margin_est_usd * lots), 2),
+            "sharpe": round(float(sharpe), 2),
+            "max_dd_usd": round(mdd, 2),
+            "trades": len(sub_tr),
+            "trades_per_month": round(len(sub_tr) / months, 1),
+            "win_rate_pct": round(100.0 * len(wins) / len(sub_tr), 1) if sub_tr else 0.0,
+            "avg_hold_days": round(float(np.mean([x["hold_days"] for x in sub_tr])), 1) if sub_tr else 0.0,
+        }
+
+    split_ts = pd.Timestamp(is_split_date)
+    last6_ts = pd.Timestamp(last_6m_date)
+    df_is = df[df.index < split_ts]
+    df_oos = df[df.index >= split_ts]
+    df_6m = df[df.index >= last6_ts]
+
+    tr_is = [x for x in trade_log if pd.Timestamp(x["exit_date"]) < split_ts]
+    tr_oos = [x for x in trade_log if pd.Timestamp(x["exit_date"]) >= split_ts]
+    tr_6m = [x for x in trade_log if pd.Timestamp(x["exit_date"]) >= last6_ts]
+
+    return {
+        "config": cfg,
+        "spec": spec,
+        "df": df,
+        "audit": audit,
+        "trades": trade_log,
+        "metrics_all": _metrics(df, trade_log),
+        "metrics_is": _metrics(df_is, tr_is) if len(df_is) > 30 else {},
+        "metrics_oos": _metrics(df_oos, tr_oos) if len(df_oos) > 30 else {},
+        "metrics_6m": _metrics(df_6m, tr_6m) if len(df_6m) > 20 else {},
+    }
+
+
+def select_best_macro_strategy(
+    daily_raw: Dict[str, pd.DataFrame],
+    daily_futures: Dict[str, pd.DataFrame],
+    treasury_gov: pd.DataFrame,
+    lots: int = 1,
+) -> Tuple[Dict[str, object], List[Dict[str, object]]]:
+    runs = [backtest_macro_strategy(daily_raw, daily_futures, treasury_gov, cfg, lots=lots) for cfg in MACRO_CANDIDATES]
+
+    def _score(r: Dict[str, object]) -> float:
+        m_is = r["metrics_is"].get("sharpe", -5.0)
+        m_oos = r["metrics_oos"].get("sharpe", -5.0)
+        m_6m = r["metrics_6m"].get("sharpe", -5.0)
+        freq = r["metrics_all"].get("trades_per_month", 0.0)
+        freq_bonus = 0.15 if 1.2 <= freq <= 8.0 else -0.3
+        return 0.35 * m_is + 0.45 * m_oos + 0.20 * m_6m + freq_bonus
+
+    ranked = sorted(runs, key=_score, reverse=True)
+    return ranked[0], ranked
+
+
+def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str, object]) -> Dict[str, object]:
+    """Combine backtested daily fundamental signal with live RSS news sentiment overlay."""
+    cfg: MacroConfig = bt_result["config"]
+    spec = bt_result["spec"]
+    df: pd.DataFrame = bt_result["df"]
+    last = df.iloc[-1]
+    pos = int(last["position"])
+    raw_px = float(last["raw_close"])
+    atr = float(last["atr_1d"])
+    offset = raw_px - float(last["adj_close"])
+    sl_live = (
+        float(last["stop_level"]) + offset
+        if np.isfinite(last["stop_level"])
+        else (raw_px - cfg.stop_atr_mult * atr if pos >= 0 else raw_px + cfg.stop_atr_mult * atr)
+    )
+
+    news_score = float(news_info.get("aggregate_score", 0.0))
+    quant_score = float(last["signal_score"])
+
+    conflict_note = ""
+    if pos == 1 and news_score <= -0.25:
+        conflict_note = " (注意: 实时新闻偏鹰派，建议半仓或等数据落地)"
+    elif pos == -1 and news_score >= 0.25:
+        conflict_note = " (注意: 实时新闻偏鸽派，建议半仓或严设止损)"
+
+    if pos == 1:
+        sig = "LONG"
+        action_cn = f"做多 {spec.active_contract} (基本面偏多){conflict_note}"
+    elif pos == -1:
+        sig = "SHORT"
+        action_cn = f"做空 {spec.active_contract} (基本面偏空){conflict_note}"
+    else:
+        sig = "FLAT"
+        action_cn = f"空仓观望 (基本面得分 {quant_score:+.2f}，未达阈值 ±{cfg.entry_thresh:.2f})"
+
+    return {
+        "strategy_name": cfg.name,
+        "contract": spec.active_contract,
+        "symbol": cfg.symbol,
+        "date": str(df.index[-1])[:10],
+        "signal": sig,
+        "position": pos,
+        "action_cn": action_cn,
+        "price": round(raw_px, 4),
+        "price_dual": format_price_dual(raw_px, cfg.symbol),
+        "stop_loss_dual": format_price_dual(sl_live, cfg.symbol),
+        "macro_score": round(quant_score, 3),
+        "fv_yield_10y_pred": round(float(last["fv_yield_pred"]), 3),
+        "actual_yield_10y": round(float(last["actual_yield"]), 3),
+        "factor_breakdown": {
+            "term_premium_z": round(float(last["tp_z"]), 2),
+            "real_yield_z": round(float(last["real_z"]), 2),
+            "cross_asset_resid_z": round(float(last["cross_asset_resid_z"]), 2),
+            "inst_calendar_flow": round(float(last["inst_calendar_flow"]), 2),
+            "composite_score": round(quant_score, 3),
+            "news_sentiment_score": round(news_score, 3),
+        },
+    }

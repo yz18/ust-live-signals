@@ -1,0 +1,46 @@
+# US Treasury Futures Live Signal & Notification Config
+account:
+  mandate_days: 30
+  risk_mode: "small_lot"  # Designed for 1-3 lots per leg
+  timezone: "Asia/Shanghai"
+
+strategy_1_tech_1h:
+  symbol: "ZN"            # ZNH27 (10Y T-Note March 2027)
+  lots: 1
+
+strategy_2_curve_neutral:
+  pair: "FITE_5s10s"      # Will be confirmed/selected by Event Study & Backtest
+  # Supported integer ratios: 3 ZF : 2 ZN (FITE) or 2 ZN : 1 ZB (NOB)
+
+strategy_3_macro_fundamental:
+  symbol: "ZN"            # ZNH27 (10Y T-Note March 2027)
+  lots: 1
+
+dashboard:
+  host: "127.0.0.1"
+  port: 8765
+  auto_refresh_minute: 11 # Runs automatically every hour at :11 (after Yahoo 10-min CME delay)
+
+notifications:
+  # Out-of-the-box Windows desktop notification + audio beep (zero setup)
+  windows_popup: true
+  windows_beep: true
+  push_on_signal_change_only: true
+  push_hourly_heartbeat: false
+
+  # Optional: Paste your zero-cost webhook/token below (or put in config.local.yaml / GitHub Secrets)
+  feishu_webhook_url: ""    # 飞书自定义机器人 Webhook
+  wecom_webhook_url: ""     # 企业微信群机器人 Webhook
+  dingtalk_webhook_url: ""  # 钉钉群机器人 Webhook
+  pushplus_token: ""        # 个人微信 PushPlus Token (pushplus.plus)
+  serverchan_key: ""        # 个人微信 Server酱 SendKey (sct.ftqq.com)
+  bark_url: ""              # iPhone Bark 推送地址
+
+  # Optional: SMTP Email
+  email:
+    enabled: false
+    smtp_host: "smtp.qq.com"
+    smtp_port: 465
+    sender: ""
+    password: ""
+    recipient: ""

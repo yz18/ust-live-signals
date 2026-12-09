@@ -1,0 +1,279 @@
+"""24/7 Cloud Hourly Runner & Static Mobile Dashboard Generator (GitHub Actions + GitHub Pages).
+
+Workflow:
+1. Restores previous signal state (last_signal_state.json) and signal_history.csv from --prev-state-dir
+   so signal-flip detection and historical logs persist across stateless cloud runs.
+2. Fetches fresh live market data, official Treasury curves, and RSS news, and runs all 3 strategies.
+3. Dispatches mobile/email notifications via GitHub Secrets (Feishu/WeCom/DingTalk/PushPlus/ServerChan/Bark/SMTP).
+4. Exports a self-contained mobile-responsive static dashboard into --output-dir (site/).
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+from typing import Dict, List
+
+BASE_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE_DIR))
+
+from run_signal_once import generate_live_report, load_config
+from src.notifier import dispatch_notifications
+
+REPORTS_DIR = BASE_DIR / "reports"
+CHARTS_DIR = REPORTS_DIR / "charts"
+LOGS_DIR = BASE_DIR / "logs"
+
+
+def _restore_prev_state(prev_dir: Path) -> None:
+    if not prev_dir.exists():
+        return
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    for fname in ("last_signal_state.json", "signal_history.csv"):
+        src = prev_dir / fname
+        if src.exists() and src.stat().st_size > 0:
+            shutil.copy2(src, LOGS_DIR / fname)
+
+
+def _read_recent_history(csv_path: Path, limit: int = 20) -> List[Dict[str, str]]:
+    if not csv_path.exists():
+        return []
+    try:
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
+        return rows[-limit:][::-1]
+    except Exception:
+        return []
+
+
+def _render_static_html() -> str:
+    return """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>美债期货 24/7 云端实盘信号雷达</title>
+<style>
+  body { font-family: "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 16px; }
+  .wrap { max-width: 1280px; margin: 0 auto; }
+  .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; background: #1e293b; padding: 16px 20px; border-radius: 12px; border: 1px solid #334155; margin-bottom: 16px; }
+  .title { font-size: 19px; font-weight: 700; color: #f8fafc; }
+  .sub { font-size: 13px; color: #94a3b8; margin-top: 4px; line-height: 1.5; }
+  .btn { background: #2563eb; color: #fff; border: none; padding: 10px 16px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; }
+  .btn:hover { background: #1d4ed8; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 16px; }
+  .grid2 { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 14px; margin-bottom: 16px; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 15px; }
+  .card h3 { margin: 0 0 10px 0; font-size: 15px; color: #93c5fd; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; font-weight: 700; font-size: 14px; margin-bottom: 10px; }
+  .LONG, .STEEPENER { background: #14532d; color: #86efac; border: 1px solid #22c55e; }
+  .SHORT, .FLATTENER { background: #7f1d1d; color: #fca5a5; border: 1px solid #ef4444; }
+  .FLAT { background: #334155; color: #cbd5e1; border: 1px solid #64748b; }
+  .kv { font-size: 13px; line-height: 1.7; color: #cbd5e1; word-break: break-word; }
+  .kv strong { color: #f8fafc; }
+  .news-item { border-bottom: 1px solid #334155; padding: 8px 0; font-size: 13px; line-height: 1.5; }
+  .news-item:last-child { border-bottom: none; }
+  .tag-pos { color: #4ade80; font-weight: 700; }
+  .tag-neg { color: #f87171; font-weight: 700; }
+  .tag-neu { color: #94a3b8; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid #334155; }
+  th { color: #93c5fd; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
+  .charts img { width: 100%; border-radius: 10px; border: 1px solid #334155; background: #fff; }
+  @media (max-width: 960px) { .grid3, .grid2, .charts { grid-template-columns: 1fr; } body { padding: 10px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div>
+      <div class="title">美债期货 24/7 云端实盘信号雷达 (GitHub Actions 每小时自动更新)</div>
+      <div class="sub" id="metaLine">正在加载云端最新信号...</div>
+    </div>
+    <div>
+      <button class="btn" onclick="loadData()">刷新页面状态</button>
+    </div>
+  </div>
+
+  <div class="grid3" id="cards"></div>
+
+  <div class="grid2">
+    <div class="card">
+      <h3>宏观因子拆解与近期高危事件日历 (BJT)</h3>
+      <div id="macroPanel" class="kv"></div>
+    </div>
+    <div class="card">
+      <h3>实时美联储 & 美债新闻情绪流 (RSS)</h3>
+      <div id="newsPanel"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>最近云端信号触发历史记录</h3>
+    <div style="overflow-x:auto;" id="historyPanel" class="kv"></div>
+  </div>
+
+  <div class="charts">
+    <div class="card"><h3>策略一: 1小时线技术回测净值</h3><img src="./charts/strategy1_1h_backtest.png" alt="Strategy 1"></div>
+    <div class="card"><h3>策略二: 曲线中性与事件研究法</h3><img src="./charts/strategy2_curve_event_study.png" alt="Strategy 2"></div>
+    <div class="card"><h3>策略三: 日度基本面公允价值模型</h3><img src="./charts/strategy3_macro_fundamental.png" alt="Strategy 3"></div>
+    <div class="card"><h3>三策略组合与1个月滚动盈亏分布</h3><img src="./charts/portfolio_1month_mandate.png" alt="Portfolio"></div>
+  </div>
+</div>
+
+<script>
+function render(d) {
+  const ys = d.yield_snapshot || {};
+  document.getElementById("metaLine").innerText =
+    `云端更新: ${d.generated_at_bjt} BJT | 2Y=${ys.nom_2y}% 5Y=${ys.nom_5y}% 10Y=${ys.nom_10y}% (实际${ys.real_10y}%) 30Y=${ys.nom_30y}% | ${d.active_contract_note}`;
+
+  const s1 = d.strategy_1, s2 = d.strategy_2, s3 = d.strategy_3;
+  document.getElementById("cards").innerHTML = `
+    <div class="card">
+      <h3>策略一: 1H量化技术 (${s1.contract})</h3>
+      <div class="badge ${s1.signal}">${s1.action_cn}</div>
+      <div class="kv">
+        <div><strong>最新K线(BJT):</strong> ${s1.bar_time_bjt}</div>
+        <div><strong>最新价格:</strong> ${s1.price_dual}</div>
+        <div><strong>ATR跟踪止损:</strong> ${s1.stop_loss_dual}</div>
+        <div><strong>参考止盈:</strong> ${s1.take_profit_dual}</div>
+        <div><strong>逻辑:</strong> ${s1.reason_cn}</div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>策略二: 曲线中性 (${s2.pair_label})</h3>
+      <div class="badge ${s2.signal}">${s2.action_cn}</div>
+      <div class="kv">
+        <div><strong>当前价差 Z-Score:</strong> ${s2.zscore > 0 ? "+" : ""}${s2.zscore} (入场阈值 ±${s2.entry_z})</div>
+        <div><strong>Leg 1 (${s2.leg1_contract} x${s2.leg1_lots}):</strong> ${s2.leg1_price_dual}</div>
+        <div><strong>Leg 2 (${s2.leg2_contract} x${s2.leg2_lots}):</strong> ${s2.leg2_price_dual}</div>
+        <div><strong>事件研究预期回归:</strong> 中位数 ${s2.expected_reversion_days} 天 | T+5胜率 ${s2.event_study_win_t5_pct}%</div>
+        <div><strong>OU半衰期:</strong> ${s2.ou_half_life_days} 交易日</div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>策略三: 基本面+新闻 (${s3.contract})</h3>
+      <div class="badge ${s3.signal}">${s3.action_cn}</div>
+      <div class="kv">
+        <div><strong>模型得分:</strong> ${s3.macro_score > 0 ? "+" : ""}${s3.macro_score} | <strong>新闻情绪:</strong> ${d.news.aggregate_score > 0 ? "+" : ""}${d.news.aggregate_score} (${d.news.regime_cn})</div>
+        <div><strong>最新价格:</strong> ${s3.price_dual}</div>
+        <div><strong>日线ATR止损:</strong> ${s3.stop_loss_dual}</div>
+        <div><strong>10Y收益率 vs 宏观公允:</strong> ${s3.actual_yield_10y}% vs ${s3.fv_yield_10y_pred}%</div>
+      </div>
+    </div>
+  `;
+
+  const fb = s3.factor_breakdown || {};
+  const evHtml = (d.news.upcoming_events || []).map(ev =>
+    `<div>• <strong>[${ev.impact}] ${ev.date} ${ev.time_bjt}</strong>: ${ev.event}</div>`
+  ).join("");
+  document.getElementById("macroPanel").innerHTML = `
+    <div><strong>期限溢价偏离(10Y vs 2Y锚):</strong> ${fb.term_premium_z} | <strong>TIPS实际利率估值(Real Z):</strong> ${fb.real_yield_z}</div>
+    <div><strong>跨资产5日残差(Ridge):</strong> ${fb.cross_asset_resid_z} | <strong>机构月末/拍卖日历流:</strong> ${fb.inst_calendar_flow}</div>
+    <hr style="border-color:#334155">
+    <div><strong>未来高波动事件预警:</strong></div>
+    ${evHtml}
+  `;
+
+  document.getElementById("newsPanel").innerHTML = (d.news.top_headlines || []).slice(0, 7).map(n => {
+    const cls = n.score > 0.15 ? "tag-pos" : (n.score < -0.15 ? "tag-neg" : "tag-neu");
+    return `<div class="news-item"><span class="${cls}">[${n.label_cn}]</span> (${n.pub_bjt}) <a href="${n.link}" target="_blank" style="color:#e2e8f0;text-decoration:none;">${n.title}</a></div>`;
+  }).join("");
+
+  const hist = d.recent_history || [];
+  if (hist.length === 0) {
+    document.getElementById("historyPanel").innerText = "暂无历史记录";
+  } else {
+    const rowsHtml = hist.slice(0, 12).map(r => `
+      <tr>
+        <td>${r.generated_at_bjt}</td>
+        <td>${r.s1_contract}: ${r.s1_signal} (${r.s1_price})</td>
+        <td>${r.s2_pair}: ${r.s2_signal} (Z=${r.s2_zscore})</td>
+        <td>${r.s3_contract}: ${r.s3_signal} (${r.s3_macro_score})</td>
+        <td>${r.news_score}</td>
+      </tr>`).join("");
+    document.getElementById("historyPanel").innerHTML = `
+      <table>
+        <thead><tr><th>时间(BJT)</th><th>策略一(1H)</th><th>策略二(曲线)</th><th>策略三(基本面)</th><th>新闻情绪</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>`;
+  }
+}
+
+async function loadData() {
+  const res = await fetch("./latest_signals.json?t=" + Date.now(), { cache: "no-store" });
+  const data = await res.json();
+  render(data);
+}
+
+loadData();
+setInterval(loadData, 60000);
+</script>
+</body>
+</html>"""
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Cloud hourly UST signal runner & static site generator.")
+    parser.add_argument("--output-dir", default="site")
+    parser.add_argument("--prev-state-dir", default="prev_site")
+    parser.add_argument("--use-cache", action="store_true")
+    args = parser.parse_args()
+
+    out_dir = Path(args.output_dir)
+    if not out_dir.is_absolute():
+        out_dir = BASE_DIR / out_dir
+    prev_dir = Path(args.prev_state_dir)
+    if not prev_dir.is_absolute():
+        prev_dir = BASE_DIR / prev_dir
+
+    _restore_prev_state(prev_dir)
+
+    cfg = load_config()
+    report = generate_live_report(use_cache=args.use_cache)
+    force_push = os.environ.get("FORCE_PUSH", "").strip().lower() in ("1", "true", "yes")
+    notif = dispatch_notifications(
+        report,
+        cfg,
+        force_popup=force_push,
+        disable_popup=True,
+        cloud_mode=True,
+        force_push=force_push,
+    )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    charts_out = out_dir / "charts"
+    charts_out.mkdir(parents=True, exist_ok=True)
+
+    # Attach recent history for static dashboard display
+    report["recent_history"] = _read_recent_history(LOGS_DIR / "signal_history.csv", limit=20)
+    (out_dir / "latest_signals.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    (out_dir / "index.html").write_text(_render_static_html(), encoding="utf-8")
+    (out_dir / ".nojekyll").write_text("", encoding="utf-8")
+
+    for fname in ("last_signal_state.json", "signal_history.csv"):
+        src = LOGS_DIR / fname
+        if src.exists():
+            shutil.copy2(src, out_dir / fname)
+
+    if CHARTS_DIR.exists():
+        for png in CHARTS_DIR.glob("*.png"):
+            shutil.copy2(png, charts_out / png.name)
+
+    print("=" * 68)
+    print(f"[Cloud Runner] Time(BJT): {report['generated_at_bjt']} | ForcePush={force_push}")
+    print(notif["digest"])
+    print(f"Changed={notif['changed_keys']} | Channels={notif['sent_channels']}")
+    print(f"Static dashboard exported to: {out_dir}")
+
+
+if __name__ == "__main__":
+    main()

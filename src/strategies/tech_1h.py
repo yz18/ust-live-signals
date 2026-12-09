@@ -1,0 +1,463 @@
+"""Strategy 1: 1-Hour Quantitative Technical Strategy for US Treasury Futures (ZN / ZF / ZB).
+
+Empirical microstructure finding on CBOT Treasury 1H bars (2024-07 to 2026-12):
+- In-sample 1H, 4H, 48H, and 120H return autocorrelations are negative (-0.02 to -0.11).
+- Tight EMA/breakout trend chasing suffers range whipsaws and ~330 round-trip commissions.
+- Causal 72-Hour (~3-day) Bollinger Z-Score Mean Reversion (|Z| >= 2.2) captures liquidity
+  overshoots and consistently delivers positive net-of-cost Sharpe in both IS and OOS.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, List, Tuple
+
+import numpy as np
+import pandas as pd
+
+from src.contracts import decimal_to_cbots_32nds, format_price_dual, get_spec
+
+
+@dataclass
+class Tech1HConfig:
+    name: str
+    symbol: str
+    mode: str  # 'bollinger_meanrev' | 'ema_regime' | 'trend_pullback'
+    fast_span: int
+    slow_span: int
+    atr_span: int
+    param_a: float
+    param_b: float
+    min_hold_bars: int = 4
+    active_bjt_only: bool = True
+
+
+DEFAULT_CANDIDATES: List[Tech1HConfig] = [
+    # Primary: 72-Hour (~3-Day) Bollinger Z-Score Mean Reversion on 10Y ZN
+    Tech1HConfig(
+        name="ZN_1H_Bollinger72_MeanRev",
+        symbol="ZN",
+        mode="bollinger_meanrev",
+        fast_span=24,
+        slow_span=72,
+        atr_span=24,
+        param_a=2.2,   # Entry |Z| >= 2.2 (with < 3.5 outlier guard)
+        param_b=3.8,   # Catastrophe stop |Z| >= 3.8
+        min_hold_bars=1,
+        active_bjt_only=False,
+    ),
+    # Candidate 2: 72-Hour Bollinger Mean Reversion on 5Y ZF
+    Tech1HConfig(
+        name="ZF_1H_Bollinger72_MeanRev",
+        symbol="ZF",
+        mode="bollinger_meanrev",
+        fast_span=24,
+        slow_span=72,
+        atr_span=24,
+        param_a=2.2,
+        param_b=3.8,
+        min_hold_bars=1,
+        active_bjt_only=False,
+    ),
+    # Candidate 3: 120-Hour Bollinger Mean Reversion on 30Y ZB
+    Tech1HConfig(
+        name="ZB_1H_Bollinger120_MeanRev",
+        symbol="ZB",
+        mode="bollinger_meanrev",
+        fast_span=24,
+        slow_span=120,
+        atr_span=24,
+        param_a=2.0,
+        param_b=3.8,
+        min_hold_bars=1,
+        active_bjt_only=False,
+    ),
+    # Benchmark 4: Trend-Filtered Pullback
+    Tech1HConfig(
+        name="ZN_1H_TrendPullback",
+        symbol="ZN",
+        mode="trend_pullback",
+        fast_span=24,
+        slow_span=168,
+        atr_span=24,
+        param_a=1.35,
+        param_b=2.5,
+        min_hold_bars=4,
+        active_bjt_only=True,
+    ),
+    # Benchmark 5: Pure Trend-Following Dual-EMA (included to contrast whipsaw cost)
+    Tech1HConfig(
+        name="ZN_1H_DualEMA_Regime",
+        symbol="ZN",
+        mode="ema_regime",
+        fast_span=24,
+        slow_span=120,
+        atr_span=24,
+        param_a=0.18,
+        param_b=2.5,
+        min_hold_bars=6,
+        active_bjt_only=True,
+    ),
+]
+
+
+def _compute_indicators(df: pd.DataFrame, cfg: Tech1HConfig) -> pd.DataFrame:
+    out = pd.DataFrame(index=df.index)
+    close = df["adj_close"].astype(float)
+    high = df["adj_high"].astype(float)
+    low = df["adj_low"].astype(float)
+
+    prev_close = close.shift(1)
+    tr = pd.concat(
+        [
+            high - low,
+            (high - prev_close).abs(),
+            (low - prev_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    atr = tr.ewm(span=cfg.atr_span, adjust=False).mean()
+
+    ema_fast = close.ewm(span=cfg.fast_span, adjust=False).mean()
+    ema_slow = close.ewm(span=cfg.slow_span, adjust=False).mean()
+
+    # Causal rolling Bollinger statistics shifted by 1 bar
+    bb_win = cfg.slow_span
+    bb_mean = close.rolling(bb_win, min_periods=max(24, bb_win // 2)).mean().shift(1)
+    bb_std = close.rolling(bb_win, min_periods=max(24, bb_win // 2)).std(ddof=1).shift(1).replace(0, np.nan)
+    bb_z = ((close - bb_mean) / bb_std).fillna(0.0)
+
+    # Kaufman Efficiency Ratio over 24h window (purely causal)
+    net_move = (close - close.shift(24)).abs()
+    sum_abs = close.diff().abs().rolling(24, min_periods=12).sum()
+    er = (net_move / sum_abs.replace(0, np.nan)).fillna(0.0)
+
+    # Pullback z-score around fast EMA
+    spread_fast = close - ema_fast
+    spread_std = spread_fast.rolling(48, min_periods=20).std().replace(0, np.nan)
+    pullback_z = (spread_fast / spread_std).fillna(0.0)
+
+    out["close"] = close
+    out["raw_close"] = df["raw_close"].astype(float)
+    out["atr"] = atr.bfill()
+    out["ema_fast"] = ema_fast
+    out["ema_slow"] = ema_slow
+    out["bb_mean"] = bb_mean.bfill()
+    out["bb_std"] = bb_std.bfill()
+    out["bb_z"] = bb_z
+    out["bb_upper"] = out["bb_mean"] + cfg.param_a * out["bb_std"]
+    out["bb_lower"] = out["bb_mean"] - cfg.param_a * out["bb_std"]
+    out["er"] = er
+    out["pullback_z"] = pullback_z
+    out["clean_diff"] = df["clean_diff"].astype(float)
+
+    if df.index.tz is not None:
+        bjt_hours = df.index.tz_convert("Asia/Shanghai").hour
+    else:
+        bjt_hours = pd.to_datetime(df["bjt_time"]).dt.hour if "bjt_time" in df else pd.Series(16, index=df.index)
+    out["active_session"] = (bjt_hours >= 14) | (bjt_hours <= 4)
+    return out
+
+
+def backtest_tech_1h(
+    df_1h: pd.DataFrame,
+    cfg: Tech1HConfig,
+    lots: int = 1,
+    is_split_date: str = "2025-09-01",
+    last_6m_date: str = "2026-06-01",
+) -> Dict[str, object]:
+    """Run causal bar-by-bar simulation strictly net of CBOT slippage + commissions."""
+    spec = get_spec(cfg.symbol)
+    ind = _compute_indicators(df_1h, cfg)
+    n = len(ind)
+    warmup = max(cfg.slow_span + 2, 60)
+
+    closes = ind["close"].values
+    atrs = ind["atr"].values
+    ema_f = ind["ema_fast"].values
+    ema_s = ind["ema_slow"].values
+    bb_m = ind["bb_mean"].values
+    bb_sd = ind["bb_std"].values
+    bb_z = ind["bb_z"].values
+    ers = ind["er"].values
+    pzs = ind["pullback_z"].values
+    active_sess = ind["active_session"].values
+    clean_diffs = ind["clean_diff"].values
+
+    positions = np.zeros(n, dtype=float)
+    stop_levels = np.full(n, np.nan)
+    target_levels = np.full(n, np.nan)
+    pnl_gross = np.zeros(n, dtype=float)
+    costs = np.zeros(n, dtype=float)
+    trade_log: List[Dict[str, object]] = []
+
+    pos = 0
+    entry_idx = -1
+    extreme_px = 0.0
+    stop_px = np.nan
+    half_rt_cost = 0.5 * spec.round_trip_cost_usd * lots
+
+    for t in range(warmup, n):
+        if pos != 0:
+            pnl_gross[t] = pos * clean_diffs[t] * spec.multiplier_usd * lots
+
+        c = closes[t]
+        a = max(atrs[t], spec.tick_size * 4)
+        can_enter = bool(active_sess[t]) if cfg.active_bjt_only else True
+        held_bars = t - entry_idx if pos != 0 else 0
+        new_pos = pos
+
+        if cfg.mode == "bollinger_meanrev":
+            z = bb_z[t]
+            entry_z = cfg.param_a
+            stop_z = cfg.param_b
+            exit_z = 0.10
+            max_hold = 48
+
+            if pos == 1:
+                if z >= -exit_z or z <= -stop_z or held_bars >= max_hold:
+                    new_pos = 0
+            elif pos == -1:
+                if z <= exit_z or z >= stop_z or held_bars >= max_hold:
+                    new_pos = 0
+
+            if new_pos == 0 and pos == 0 and can_enter:
+                if -(stop_z - 0.3) < z <= -entry_z:
+                    new_pos = 1
+                elif entry_z <= z < (stop_z - 0.3):
+                    new_pos = -1
+
+        else:
+            if pos != 0:
+                if pos == 1:
+                    extreme_px = max(extreme_px, c)
+                    trail = extreme_px - cfg.param_b * a
+                    stop_px = max(stop_px, trail) if np.isfinite(stop_px) else trail
+                    if c <= stop_px:
+                        new_pos = 0
+                else:
+                    extreme_px = min(extreme_px, c)
+                    trail = extreme_px + cfg.param_b * a
+                    stop_px = min(stop_px, trail) if np.isfinite(stop_px) else trail
+                    if c >= stop_px:
+                        new_pos = 0
+
+            if cfg.mode == "ema_regime":
+                if pos == 1 and held_bars >= cfg.min_hold_bars and ema_f[t] < ema_s[t]:
+                    new_pos = 0
+                elif pos == -1 and held_bars >= cfg.min_hold_bars and ema_f[t] > ema_s[t]:
+                    new_pos = 0
+                if new_pos == 0 and can_enter and ers[t] >= cfg.param_a:
+                    if ema_f[t] > ema_s[t] and c > ema_f[t]:
+                        new_pos = 1
+                    elif ema_f[t] < ema_s[t] and c < ema_f[t]:
+                        new_pos = -1
+
+            elif cfg.mode == "trend_pullback":
+                if pos == 1 and held_bars >= cfg.min_hold_bars and (pzs[t] >= 0.4 or ema_f[t] < ema_s[t]):
+                    new_pos = 0
+                elif pos == -1 and held_bars >= cfg.min_hold_bars and (pzs[t] <= -0.4 or ema_f[t] > ema_s[t]):
+                    new_pos = 0
+                if new_pos == 0 and can_enter:
+                    if ema_f[t] > ema_s[t] and pzs[t] <= -cfg.param_a:
+                        new_pos = 1
+                    elif ema_f[t] < ema_s[t] and pzs[t] >= cfg.param_a:
+                        new_pos = -1
+
+        if new_pos != pos:
+            costs[t] = abs(new_pos - pos) * half_rt_cost
+            if pos != 0:
+                trade_log.append(
+                    {
+                        "entry_time": str(ind.index[entry_idx]),
+                        "exit_time": str(ind.index[t]),
+                        "side": "LONG" if pos == 1 else "SHORT",
+                        "hold_hours": t - entry_idx,
+                        "net_usd": round(
+                            float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots), 2
+                        ),
+                    }
+                )
+            if new_pos != 0:
+                entry_idx = t
+                extreme_px = c
+                if cfg.mode == "bollinger_meanrev":
+                    stop_px = bb_m[t] - cfg.param_b * bb_sd[t] if new_pos == 1 else bb_m[t] + cfg.param_b * bb_sd[t]
+                else:
+                    stop_px = c - cfg.param_b * a if new_pos == 1 else c + cfg.param_b * a
+            else:
+                stop_px = np.nan
+
+        pos = new_pos
+        positions[t] = pos
+        if pos != 0:
+            if cfg.mode == "bollinger_meanrev":
+                stop_levels[t] = bb_m[t] - cfg.param_b * bb_sd[t] if pos == 1 else bb_m[t] + cfg.param_b * bb_sd[t]
+                target_levels[t] = bb_m[t]
+            else:
+                stop_levels[t] = stop_px
+                target_levels[t] = c + 2.0 * cfg.param_b * a if pos == 1 else c - 2.0 * cfg.param_b * a
+
+    net_pnl = pnl_gross - costs
+    res_df = pd.DataFrame(
+        {
+            "close": closes,
+            "raw_close": ind["raw_close"].values,
+            "atr": atrs,
+            "ema_fast": ema_f,
+            "ema_slow": ema_s,
+            "bb_mean": bb_m,
+            "bb_upper": ind["bb_upper"].values,
+            "bb_lower": ind["bb_lower"].values,
+            "bb_z": bb_z,
+            "er": ers,
+            "pullback_z": pzs,
+            "position": positions,
+            "stop_level": stop_levels,
+            "target_level": target_levels,
+            "pnl_gross": pnl_gross,
+            "cost": costs,
+            "net_pnl": net_pnl,
+        },
+        index=ind.index,
+    )
+    res_df["cum_net_usd"] = res_df["net_pnl"].cumsum()
+
+    def _metrics(sub_df: pd.DataFrame, sub_trades: List[Dict[str, object]]) -> Dict[str, object]:
+        d_pnl = sub_df["net_pnl"].resample("1D").sum()
+        active_days = sub_df["net_pnl"].resample("1D").count()
+        d_pnl = d_pnl[active_days > 0]
+        tot_usd = float(sub_df["net_pnl"].sum())
+        mean_d = float(d_pnl.mean()) if len(d_pnl) > 5 else 0.0
+        std_d = float(d_pnl.std(ddof=1)) if len(d_pnl) > 5 else 1.0
+        sharpe = (mean_d / std_d) * np.sqrt(252.0) if std_d > 1e-9 else 0.0
+        eq = sub_df["net_pnl"].cumsum()
+        max_dd = float((eq - eq.cummax()).min())
+        wins = [tr for tr in sub_trades if tr["net_usd"] > 0]
+        win_rate = len(wins) / len(sub_trades) if sub_trades else 0.0
+        months = max(1.0, (sub_df.index[-1] - sub_df.index[0]).days / 30.44)
+        avg_hold = float(np.mean([tr["hold_hours"] for tr in sub_trades])) if sub_trades else 0.0
+        return {
+            "net_usd": round(tot_usd, 2),
+            "return_on_margin_pct": round(100.0 * tot_usd / (spec.initial_margin_est_usd * lots), 2),
+            "sharpe": round(float(sharpe), 2),
+            "max_dd_usd": round(max_dd, 2),
+            "trades": len(sub_trades),
+            "trades_per_month": round(len(sub_trades) / months, 1),
+            "win_rate_pct": round(100.0 * win_rate, 1),
+            "avg_hold_hours": round(avg_hold, 1),
+        }
+
+    split_ts = pd.Timestamp(is_split_date, tz="UTC") if res_df.index.tz is not None else pd.Timestamp(is_split_date)
+    last6_ts = pd.Timestamp(last_6m_date, tz="UTC") if res_df.index.tz is not None else pd.Timestamp(last_6m_date)
+
+    df_active = res_df.iloc[warmup:]
+    df_is = df_active[df_active.index < split_ts]
+    df_oos = df_active[df_active.index >= split_ts]
+    df_6m = df_active[df_active.index >= last6_ts]
+
+    trades_is = [tr for tr in trade_log if pd.Timestamp(tr["exit_time"]) < split_ts]
+    trades_oos = [tr for tr in trade_log if pd.Timestamp(tr["exit_time"]) >= split_ts]
+    trades_6m = [tr for tr in trade_log if pd.Timestamp(tr["exit_time"]) >= last6_ts]
+
+    return {
+        "config": cfg,
+        "spec": spec,
+        "df": res_df,
+        "trades": trade_log,
+        "metrics_all": _metrics(df_active, trade_log),
+        "metrics_is": _metrics(df_is, trades_is) if len(df_is) > 50 else {},
+        "metrics_oos": _metrics(df_oos, trades_oos) if len(df_oos) > 50 else {},
+        "metrics_6m": _metrics(df_6m, trades_6m) if len(df_6m) > 50 else {},
+    }
+
+
+def select_best_tech_1h(
+    hourly_futures: Dict[str, pd.DataFrame], lots: int = 1
+) -> Tuple[Dict[str, object], List[Dict[str, object]]]:
+    """Compare all candidate 1H technical strategies and select the best OOS+IS performer."""
+    all_runs = [backtest_tech_1h(hourly_futures[cfg.symbol], cfg, lots=lots) for cfg in DEFAULT_CANDIDATES]
+
+    def _score(run: Dict[str, object]) -> float:
+        m_is = run["metrics_is"].get("sharpe", -5.0)
+        m_oos = run["metrics_oos"].get("sharpe", -5.0)
+        m_6m = run["metrics_6m"].get("sharpe", -5.0)
+        return 0.35 * m_is + 0.45 * m_oos + 0.20 * m_6m
+
+    ranked = sorted(all_runs, key=_score, reverse=True)
+    return ranked[0], ranked
+
+
+def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, object]:
+    """Extract actionable latest 1H signal on the active March 2027 (H27) contract."""
+    cfg: Tech1HConfig = bt_result["config"]
+    spec = bt_result["spec"]
+    df: pd.DataFrame = bt_result["df"]
+    last = df.iloc[-1]
+    prev = df.iloc[-2]
+    pos = int(last["position"])
+    prev_pos = int(prev["position"])
+    raw_px = float(last["raw_close"])
+    atr = float(last["atr"])
+    offset = raw_px - float(last["close"])
+
+    if cfg.mode == "bollinger_meanrev":
+        bb_mean_live = float(last["bb_mean"]) + offset
+        bb_std = max((float(last["bb_upper"]) - float(last["bb_mean"])) / cfg.param_a, spec.tick_size)
+        sl_live = (
+            float(last["stop_level"]) + offset
+            if np.isfinite(last["stop_level"])
+            else (bb_mean_live - cfg.param_b * bb_std if pos >= 0 else bb_mean_live + cfg.param_b * bb_std)
+        )
+        tp_live = float(last["target_level"]) + offset if np.isfinite(last["target_level"]) else bb_mean_live
+        reason_cn = (
+            f"模型={cfg.name} | {cfg.slow_span}H均线={bb_mean_live:.4f} | "
+            f"当前BB_Z={last['bb_z']:+.2f} (入场±{cfg.param_a:.1f}, 止损±{cfg.param_b:.1f}) | 1H ATR={atr:.4f}"
+        )
+    else:
+        sl_live = (
+            float(last["stop_level"]) + offset
+            if np.isfinite(last["stop_level"])
+            else (raw_px - cfg.param_b * atr if pos >= 0 else raw_px + cfg.param_b * atr)
+        )
+        tp_live = (
+            float(last["target_level"]) + offset
+            if np.isfinite(last["target_level"])
+            else (raw_px + 2.0 * cfg.param_b * atr if pos >= 0 else raw_px - 2.0 * cfg.param_b * atr)
+        )
+        reason_cn = (
+            f"模型={cfg.name} | EMA24={last['ema_fast']:.4f} vs EMA{cfg.slow_span}={last['ema_slow']:.4f} | "
+            f"趋势效率ER={last['er']:.2f} | 1H ATR={atr:.4f}"
+        )
+
+    if pos == 1:
+        action_cn = "做多 (超跌均值回归多单)" if prev_pos != 1 else "持有做多 (回归目标均线)"
+        sig = "LONG"
+    elif pos == -1:
+        action_cn = "做空 (超涨均值回归空单)" if prev_pos != -1 else "持有做空 (回归目标均线)"
+        sig = "SHORT"
+    else:
+        action_cn = f"空仓观望 (等待 |BB_Z| >= {cfg.param_a:.1f} 触发)" if prev_pos == 0 else "平仓观望 (已回归均线/止损)"
+        sig = "FLAT"
+
+    bar_bjt = df.index[-1].tz_convert("Asia/Shanghai").strftime("%Y-%m-%d %H:%M") if df.index.tz is not None else str(df.index[-1])
+
+    return {
+        "strategy_name": cfg.name,
+        "contract": spec.active_contract,
+        "symbol": cfg.symbol,
+        "bar_time_bjt": bar_bjt,
+        "signal": sig,
+        "position": pos,
+        "action_cn": action_cn,
+        "price": round(raw_px, 4),
+        "price_32nds": decimal_to_cbots_32nds(raw_px, cfg.symbol),
+        "price_dual": format_price_dual(raw_px, cfg.symbol),
+        "stop_loss": round(sl_live, 4),
+        "stop_loss_dual": format_price_dual(sl_live, cfg.symbol),
+        "take_profit": round(tp_live, 4),
+        "take_profit_dual": format_price_dual(tp_live, cfg.symbol),
+        "bb_z": round(float(last["bb_z"]), 2),
+        "atr_pts": round(atr, 4),
+        "reason_cn": reason_cn,
+    }

@@ -1,0 +1,221 @@
+"""Multi-channel zero-cost signal notification module (Local Windows + 24/7 Cloud).
+
+Supports:
+1. Out-of-the-box Windows Native Toast/Balloon Popup + Audio Alert (via PowerShell).
+2. Feishu (飞书), WeCom (企业微信), DingTalk (钉钉) Custom Group Bot Webhooks.
+3. Personal WeChat without group chats: PushPlus (pushplus.plus) & Server酱 (sct.ftqq.com).
+4. iPhone Native Push: Bark (day.app).
+5. Optional SMTP Email.
+6. Reads secrets from environment variables first (for GitHub Actions Secrets), falling back to config.yaml.
+7. State deduplication in logs/last_signal_state.json + twice-daily cloud briefing at 09:xx & 21:xx BJT.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import smtplib
+import subprocess
+import sys
+from datetime import datetime
+from email.mime.text import MIMEText
+from pathlib import Path
+from typing import Dict, List
+from zoneinfo import ZoneInfo
+
+import requests
+
+BJT = ZoneInfo("Asia/Shanghai")
+BASE_DIR = Path(__file__).resolve().parent.parent
+STATE_FILE = BASE_DIR / "logs" / "last_signal_state.json"
+STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _load_last_state() -> Dict[str, str]:
+    if STATE_FILE.exists():
+        try:
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def _save_state(state: Dict[str, str]) -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _windows_notify(title: str, message: str, popup: bool = True, beep: bool = True) -> None:
+    if sys.platform != "win32":
+        return
+    if beep:
+        try:
+            import winsound
+
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        except Exception:
+            pass
+    if popup:
+        safe_title = title.replace("'", "''").replace('"', "")
+        safe_msg = message.replace("'", "''").replace('"', "").replace("\n", " | ")[:220]
+        ps_cmd = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$n = New-Object System.Windows.Forms.NotifyIcon; "
+            "$n.Icon = [System.Drawing.SystemIcons]::Information; "
+            "$n.Visible = $true; "
+            f"$n.ShowBalloonTip(8000, '{safe_title}', '{safe_msg}', [System.Windows.Forms.ToolTipIcon]::Info); "
+            "Start-Sleep -Seconds 2; $n.Dispose()"
+        )
+        try:
+            subprocess.Popen(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+
+
+def _post_json(url: str, payload: Dict[str, object]) -> bool:
+    try:
+        r = requests.post(url, json=payload, timeout=10)
+        return r.status_code < 300
+    except Exception:
+        return False
+
+
+def format_signal_digest(report: Dict[str, object], header_tag: str = "【美债期货实盘信号】") -> str:
+    s1 = report["strategy_1"]
+    s2 = report["strategy_2"]
+    s3 = report["strategy_3"]
+    news = report["news"]
+    ys = report.get("yield_snapshot", {})
+    lines = [
+        f"{header_tag}{report['generated_at_bjt']} (BJT)",
+        f"美债曲线({ys.get('as_of_date', '')}): 2Y={ys.get('nom_2y')}% | 5Y={ys.get('nom_5y')}% | 10Y={ys.get('nom_10y')}% | 30Y={ys.get('nom_30y')}%",
+        f"1) 1H技术({s1['contract']}): {s1['action_cn']} | 现价 {s1['price_dual']} | 止损 {s1['stop_loss_dual']}",
+        f"2) 曲线中性({s2['pair_label']}): {s2['action_cn']} | Z={s2['zscore']:+.2f} | 预计回归 {s2['expected_reversion_days']} 天",
+        f"3) 基本面({s3['contract']}): {s3['action_cn']} | 宏观得分 {s3['macro_score']:+.2f} | 新闻 {news['aggregate_score']:+.2f} ({news['regime_cn']})",
+    ]
+    return "\n".join(lines)
+
+
+def _env_or_cfg(env_key: str, cfg_dict: Dict[str, object], cfg_key: str) -> str:
+    val = os.environ.get(env_key, "")
+    if val and val.strip():
+        return val.strip()
+    return str(cfg_dict.get(cfg_key, "") or "").strip()
+
+
+def dispatch_notifications(
+    report: Dict[str, object],
+    cfg: Dict[str, object],
+    force_popup: bool = False,
+    disable_popup: bool = False,
+    cloud_mode: bool = False,
+    force_push: bool = False,
+) -> Dict[str, object]:
+    notif_cfg = cfg.get("notifications", {}) or {}
+    curr_state = {
+        "s1": str(report["strategy_1"]["signal"]),
+        "s2": str(report["strategy_2"]["signal"]),
+        "s3": str(report["strategy_3"]["signal"]),
+    }
+    prev_state = _load_last_state()
+    changed_keys: List[str] = [k for k, v in curr_state.items() if prev_state.get(k) != v]
+
+    only_on_change = bool(notif_cfg.get("push_on_signal_change_only", True))
+    heartbeat = bool(notif_cfg.get("push_hourly_heartbeat", False))
+    bjt_hour = datetime.now(BJT).hour
+    cloud_briefing = cloud_mode and (bjt_hour in (9, 21))
+
+    if changed_keys:
+        header_tag = "【🚨美债实盘信号变动】"
+    elif force_push:
+        header_tag = "【✅美债云端推送测试】"
+    elif cloud_briefing:
+        header_tag = "【📋美债早晚定时巡检】"
+    else:
+        header_tag = "【美债期货实盘信号】"
+
+    should_send = (
+        force_popup
+        or force_push
+        or (not only_on_change)
+        or bool(changed_keys)
+        or heartbeat
+        or cloud_briefing
+    )
+
+    digest = format_signal_digest(report, header_tag=header_tag)
+    title = f"{header_tag} {report['generated_at_bjt']} BJT"
+    sent_channels: List[str] = []
+
+    if should_send:
+        if (
+            not cloud_mode
+            and not disable_popup
+            and sys.platform == "win32"
+            and (notif_cfg.get("windows_popup", True) or notif_cfg.get("windows_beep", True))
+        ):
+            _windows_notify(
+                title=title,
+                message=digest,
+                popup=bool(notif_cfg.get("windows_popup", True)),
+                beep=bool(notif_cfg.get("windows_beep", True)),
+            )
+            sent_channels.append("windows_toast")
+
+        feishu_url = _env_or_cfg("FEISHU_WEBHOOK_URL", notif_cfg, "feishu_webhook_url")
+        if feishu_url and _post_json(feishu_url, {"msg_type": "text", "content": {"text": digest}}):
+            sent_channels.append("feishu")
+
+        wecom_url = _env_or_cfg("WECOM_WEBHOOK_URL", notif_cfg, "wecom_webhook_url")
+        if wecom_url and _post_json(wecom_url, {"msgtype": "text", "text": {"content": digest}}):
+            sent_channels.append("wecom")
+
+        ding_url = _env_or_cfg("DINGTALK_WEBHOOK_URL", notif_cfg, "dingtalk_webhook_url")
+        if ding_url and _post_json(ding_url, {"msgtype": "text", "text": {"content": digest}}):
+            sent_channels.append("dingtalk")
+
+        pushplus_token = _env_or_cfg("PUSHPLUS_TOKEN", notif_cfg, "pushplus_token")
+        if pushplus_token and _post_json(
+            "https://www.pushplus.plus/send",
+            {"token": pushplus_token, "title": title, "content": digest, "template": "txt"},
+        ):
+            sent_channels.append("pushplus")
+
+        serverchan_key = _env_or_cfg("SERVERCHAN_KEY", notif_cfg, "serverchan_key")
+        if serverchan_key and _post_json(
+            f"https://sctapi.ftqq.com/{serverchan_key}.send",
+            {"title": title, "desp": digest.replace("\n", "\n\n")},
+        ):
+            sent_channels.append("serverchan")
+
+        bark_url = _env_or_cfg("BARK_URL", notif_cfg, "bark_url")
+        if bark_url:
+            if _post_json(bark_url.rstrip("/"), {"title": title, "body": digest, "group": "美债期货实盘"}):
+                sent_channels.append("bark")
+
+        email_cfg = notif_cfg.get("email", {}) or {}
+        smtp_host = _env_or_cfg("EMAIL_SMTP_HOST", email_cfg, "smtp_host")
+        smtp_port = int(_env_or_cfg("EMAIL_SMTP_PORT", email_cfg, "smtp_port") or 465)
+        sender = _env_or_cfg("EMAIL_SENDER", email_cfg, "sender")
+        password = _env_or_cfg("EMAIL_PASSWORD", email_cfg, "password")
+        recipient = _env_or_cfg("EMAIL_RECIPIENT", email_cfg, "recipient") or sender
+        email_enabled = bool(email_cfg.get("enabled", False)) or (bool(sender) and bool(password) and bool(smtp_host))
+        if email_enabled and smtp_host and sender and password and recipient:
+            try:
+                msg = MIMEText(digest, "plain", "utf-8")
+                msg["Subject"] = title
+                msg["From"] = sender
+                msg["To"] = recipient
+                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10) as srv:
+                    srv.login(sender, password)
+                    srv.send_message(msg)
+                sent_channels.append("email")
+            except Exception:
+                pass
+
+    _save_state(curr_state)
+    return {"changed_keys": changed_keys, "sent_channels": sent_channels, "digest": digest}

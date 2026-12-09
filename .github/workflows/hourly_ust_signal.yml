@@ -1,0 +1,75 @@
+name: Hourly US Treasury Futures Signal
+
+on:
+  schedule:
+    # Runs 24/7 every hour at :11 (UTC -> matches BJT :11; runs even when your PC is off)
+    - cron: '11 * * * *'
+  workflow_dispatch:
+    inputs:
+      force_push:
+        description: '立即强制推送一条实盘测试信号到手机/邮箱'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ust-hourly-signal
+  cancel-in-progress: false
+
+jobs:
+  run-signal-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore previous signal state from gh-pages (if exists)
+        run: |
+          mkdir -p prev_site
+          git fetch origin gh-pages --depth=1 || true
+          git show origin/gh-pages:last_signal_state.json > prev_site/last_signal_state.json 2>/dev/null || rm -f prev_site/last_signal_state.json
+          git show origin/gh-pages:signal_history.csv > prev_site/signal_history.csv 2>/dev/null || rm -f prev_site/signal_history.csv
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Restore market data cache
+        uses: actions/cache@v4
+        with:
+          path: data/cache
+          key: ust-treasury-cache-v1-${{ github.run_id }}
+          restore-keys: |
+            ust-treasury-cache-v1-
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run live strategies, push alerts, and build mobile dashboard
+        env:
+          TZ: Asia/Shanghai
+          FORCE_PUSH: ${{ (github.event_name == 'workflow_dispatch' && inputs.force_push) && 'true' || 'false' }}
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          WECOM_WEBHOOK_URL: ${{ secrets.WECOM_WEBHOOK_URL }}
+          DINGTALK_WEBHOOK_URL: ${{ secrets.DINGTALK_WEBHOOK_URL }}
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+          EMAIL_SMTP_HOST: ${{ secrets.EMAIL_SMTP_HOST }}
+          EMAIL_SMTP_PORT: ${{ secrets.EMAIL_SMTP_PORT }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_RECIPIENT: ${{ secrets.EMAIL_RECIPIENT }}
+        run: python cloud_runner.py --output-dir site --prev-state-dir prev_site
+
+      - name: Publish mobile dashboard & persist state to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./site
+          force_orphan: true
