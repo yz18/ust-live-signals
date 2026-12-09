@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import socket
 import sys
 import threading
 import time
@@ -418,12 +419,32 @@ class SignalHandler(BaseHTTPRequestHandler):
         return  # Keep console clean
 
 
+class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    """Single-instance HTTP server that prevents Windows SO_REUSEADDR multi-bind stacking."""
+
+    allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Start local zero-cost UST Futures Signal Dashboard.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
+
+    url = f"http://{args.host}:{args.port}"
+    try:
+        srv = ExclusiveThreadingHTTPServer((args.host, args.port), SignalHandler)
+    except OSError:
+        print(f"[提示] 端口 {args.port} 已有实盘信号服务在运行，无需重复启动，正在为您打开 {url} ...")
+        if not args.no_browser:
+            webbrowser.open(url)
+        return
 
     cfg = load_config()
     refresh_min = int(cfg.get("dashboard", {}).get("auto_refresh_minute", 11))
@@ -436,12 +457,10 @@ def main() -> None:
     t = threading.Thread(target=_background_scheduler, args=(refresh_min,), daemon=True)
     t.start()
 
-    url = f"http://{args.host}:{args.port}"
     print(f"US Treasury Signal Hub running at {url} (Auto-refresh every hour at :{refresh_min:02d})")
     if not args.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
 
-    srv = ThreadingHTTPServer((args.host, args.port), SignalHandler)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
