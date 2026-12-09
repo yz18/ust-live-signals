@@ -10,3 +10,4 @@ config.local.yaml
 .env
 reports/latest_signals.json
 .ipynb_checkpoints/
+push_to_github.bat
