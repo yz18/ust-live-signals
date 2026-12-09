@@ -79,8 +79,21 @@ def _windows_notify(title: str, message: str, popup: bool = True, beep: bool = T
 def _post_json(url: str, payload: Dict[str, object]) -> bool:
     try:
         r = requests.post(url, json=payload, timeout=10)
-        return r.status_code < 300
-    except Exception:
+        if r.status_code >= 300:
+            print(f"[Notifier Error] HTTP {r.status_code}: {r.text[:200]}", file=sys.stderr)
+            return False
+        try:
+            js = r.json()
+            if isinstance(js, dict):
+                for key in ("code", "StatusCode", "errcode"):
+                    if key in js and int(js[key]) != 0:
+                        print(f"[Notifier Error] Webhook rejected payload: {js}", file=sys.stderr)
+                        return False
+        except Exception:
+            pass
+        return True
+    except Exception as exc:
+        print(f"[Notifier Error] Request failed: {exc}", file=sys.stderr)
         return False
 
 
