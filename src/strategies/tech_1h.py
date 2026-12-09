@@ -208,15 +208,19 @@ def backtest_tech_1h(
     is_rolls = ind["is_contract_roll"].values
     has_tz = ind.index.tz is not None
 
-    def _fmt_bjt(ts_val) -> str:
+    def _fmt_bjt_raw(ts_val) -> str:
         if has_tz:
             return ts_val.tz_convert("Asia/Shanghai").strftime("%Y-%m-%d %H:%M")
         return str(ts_val)[:16]
 
+    def _fmt_bjt_label(ts_val) -> str:
+        return f"{_fmt_bjt_raw(ts_val)} BJT"
+
     pos = 0
     entry_idx = -1
     entry_z_val = 0.0
-    entry_bjt = ""
+    entry_bjt_raw = ""
+    entry_bjt_label = ""
     entry_contract = ""
     roll_cost_accum = 0.0
     roll_notes: List[str] = []
@@ -329,7 +333,7 @@ def backtest_tech_1h(
         if pos != 0 and new_pos == pos and bool(is_rolls[t]):
             prev_c = str(contracts[t - 1])
             curr_c = str(contracts[t])
-            roll_dt = _fmt_bjt(ind.index[t])[:10]
+            roll_dt = _fmt_bjt_label(ind.index[t])
             costs[t] += roll_fee_unit
             roll_cost_accum += roll_fee_unit
             roll_notes.append(f"{roll_dt} 移仓换月 {prev_c}→{curr_c} (扣展期费${roll_fee_unit:.1f})")
@@ -343,7 +347,8 @@ def backtest_tech_1h(
                 net_trade_usd = round(
                     float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots - roll_cost_accum), 2
                 )
-                exit_bjt = _fmt_bjt(ind.index[t])
+                exit_bjt_raw = _fmt_bjt_raw(ind.index[t])
+                exit_bjt_label = f"{exit_bjt_raw} BJT"
                 target_str = (
                     c_exit
                     if (c_exit == entry_contract or not entry_contract)
@@ -369,9 +374,9 @@ def backtest_tech_1h(
                         "strategy_key": "s1",
                         "strategy_label": f"策略一(1H {c_exit})",
                         "target": target_str,
-                        "time_bjt": exit_bjt,
-                        "sort_ts": exit_bjt,
-                        "entry_time_bjt": entry_bjt,
+                        "time_bjt": exit_bjt_label,
+                        "sort_ts": exit_bjt_raw,
+                        "entry_time_bjt": entry_bjt_label,
                         "direction_cn": "平多离场" if pos == 1 else "平空离场",
                         "price_desc": f"{c_exit} {format_price_dual(float(raw_closes[t]), cfg.symbol)}",
                         "hold_desc": f"{t - entry_idx} 小时",
@@ -386,7 +391,8 @@ def backtest_tech_1h(
                 c_entry = str(contracts[t])
                 entry_idx = t
                 entry_z_val = float(bb_z[t])
-                entry_bjt = _fmt_bjt(ind.index[t])
+                entry_bjt_raw = _fmt_bjt_raw(ind.index[t])
+                entry_bjt_label = f"{entry_bjt_raw} BJT"
                 entry_contract = c_entry
                 roll_cost_accum = 0.0
                 roll_notes = []
@@ -405,8 +411,8 @@ def backtest_tech_1h(
                         "strategy_key": "s1",
                         "strategy_label": f"策略一(1H {c_entry})",
                         "target": c_entry,
-                        "time_bjt": entry_bjt,
-                        "sort_ts": entry_bjt,
+                        "time_bjt": entry_bjt_label,
+                        "sort_ts": entry_bjt_raw,
                         "direction_cn": "建仓做多" if new_pos == 1 else "建仓做空",
                         "price_desc": f"{c_entry} {format_price_dual(float(raw_closes[t]), cfg.symbol)}",
                         "reason_cn": entry_reason,
@@ -610,7 +616,11 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
             else f"当前空仓待命，等待 |BB_Z| >= {cfg.param_a:.1f} 触发新信号"
         )
 
-    bar_bjt = df.index[-1].tz_convert("Asia/Shanghai").strftime("%Y-%m-%d %H:%M") if df.index.tz is not None else str(df.index[-1])
+    bar_bjt = (
+        f"{df.index[-1].tz_convert('Asia/Shanghai').strftime('%Y-%m-%d %H:%M')} BJT"
+        if df.index.tz is not None
+        else f"{str(df.index[-1])[:16]} BJT"
+    )
 
     return {
         "strategy_name": cfg.name,

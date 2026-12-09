@@ -8,11 +8,14 @@ Institutional roll-over rule:
 """
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Dict, List, Tuple
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+NY_TZ = ZoneInfo("America/New_York")
+BJT_TZ = ZoneInfo("Asia/Shanghai")
 QUARTER_MONTHS: Tuple[Tuple[int, str], ...] = ((3, "H"), (6, "M"), (9, "U"), (12, "Z"))
 
 
@@ -73,6 +76,34 @@ def _to_ny_date(dt_val=None) -> date:
     return ts.date()
 
 
+def ny_date_to_bjt_settle(dt_val, now_bjt: datetime | None = None) -> Dict[str, object]:
+    """Convert a US Eastern trade date to its exact DST-aware Beijing Time CME settlement timestamp."""
+    d = _to_ny_date(dt_val)
+    ny_settle = datetime(d.year, d.month, d.day, 15, 0, tzinfo=NY_TZ)
+    bjt_settle = ny_settle.astimezone(BJT_TZ)
+    settle_hm = bjt_settle.strftime("%Y-%m-%d %H:%M")
+    ny_mmdd = f"{d.month:02d}-{d.day:02d}"
+
+    if now_bjt is not None and bjt_settle > now_bjt:
+        now_hm = now_bjt.astimezone(BJT_TZ).strftime("%Y-%m-%d %H:%M")
+        return {
+            "label_bjt": f"{now_hm} BJT (美东{ny_mmdd}盘中·待{bjt_settle.strftime('%m-%d %H:%M')} BJT结算)",
+            "short_bjt": f"{now_hm} BJT (美东{ny_mmdd}盘中)",
+            "sort_ts": now_hm,
+            "settle_bjt": f"{settle_hm} BJT",
+            "ny_date": d.isoformat(),
+            "is_intraday": True,
+        }
+    return {
+        "label_bjt": f"{settle_hm} BJT (美东{ny_mmdd}结算)",
+        "short_bjt": f"{settle_hm} BJT",
+        "sort_ts": settle_hm,
+        "settle_bjt": f"{settle_hm} BJT",
+        "ny_date": d.isoformat(),
+        "is_intraday": False,
+    }
+
+
 def get_contract_code_for_date(dt_val=None) -> str:
     """Return active CBOT quarterly contract suffix (e.g. 'U26', 'Z26', 'H27') for a date."""
     d = _to_ny_date(dt_val)
@@ -121,15 +152,22 @@ def get_roll_schedule_info(dt_val=None) -> Dict[str, object]:
     bdays_to_next = _count_us_bdays(d, chain["next_roll_out"])
     in_roll_window = bdays_to_next <= 3
     active_contracts = {r: get_active_contract(r, dt_val) for r in ("ZT", "ZF", "ZN", "ZB")}
+    last_r = ny_date_to_bjt_settle(chain["curr_roll_in"])
+    next_r = ny_date_to_bjt_settle(chain["next_roll_out"])
+    next_fnd_str = chain["next_fnd"].strftime("%m-%d")
+    curr_ro_str = chain["curr_roll_in"].strftime("%m-%d")
+    next_ro_str = chain["next_roll_out"].strftime("%m-%d")
     if in_roll_window:
         banner = (
-            f"换月窗口警报: {chain['curr_code']} 距离机构换月日 {chain['next_roll_out'].isoformat()} "
-            f"仅剩 {bdays_to_next} 个交易日，请逐步展期至 {chain['next_code']}（FND {chain['next_fnd'].isoformat()}）"
+            f"换月窗口警报: 距 {chain['curr_code']}→{chain['next_code']} 机构换月"
+            f"（{next_r['short_bjt']} [美东{next_ro_str}]）仅剩 {bdays_to_next} 个交易日，"
+            f"请于首通知日（美东{next_fnd_str}）前完成展期"
         )
     else:
         banner = (
-            f"当前主力为 {chain['curr_code']}（{chain['prev_code']}已于 {chain['curr_roll_in'].isoformat()} 完成展期切换）；"
-            f"下次换月日 {chain['next_roll_out'].isoformat()} 切向 {chain['next_code']}（FND {chain['next_fnd'].isoformat()}）"
+            f"当前主力为 {chain['curr_code']}（{chain['prev_code']}→{chain['curr_code']} 已于 "
+            f"{last_r['short_bjt']} [美东{curr_ro_str}] 完成切换）；"
+            f"下次换月: {next_r['short_bjt']} [美东{next_ro_str}] 切向 {chain['next_code']}（首通知日 美东{next_fnd_str}）"
         )
     return {
         "active_code": chain["curr_code"],
@@ -138,6 +176,8 @@ def get_roll_schedule_info(dt_val=None) -> Dict[str, object]:
         "last_roll_date": chain["curr_roll_in"].isoformat(),
         "next_roll_date": chain["next_roll_out"].isoformat(),
         "next_fnd_date": chain["next_fnd"].isoformat(),
+        "last_roll_bjt": last_r["short_bjt"],
+        "next_roll_bjt": next_r["short_bjt"],
         "bdays_to_next_roll": bdays_to_next,
         "in_roll_window": in_roll_window,
         "active_contracts": active_contracts,

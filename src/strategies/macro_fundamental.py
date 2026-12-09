@@ -20,14 +20,16 @@ zero lookahead) targeting 3-6 day holding periods (~1.5-2.5 trades/month for a 1
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Dict, List, Tuple
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
 
-from src.contracts import format_price_dual, get_active_contract, get_spec
+from src.contracts import format_price_dual, get_active_contract, get_spec, ny_date_to_bjt_settle
 
 
 @dataclass
@@ -247,10 +249,12 @@ def backtest_macro_strategy(
     real_z_vals = df["real_z"].values
     flow_vals = df["inst_calendar_flow"].values
 
+    now_bjt = datetime.now(ZoneInfo("Asia/Shanghai"))
     pos = 0
     entry_idx = -1
     entry_score_val = 0.0
     entry_date_str = ""
+    entry_bjt_short = ""
     entry_contract = ""
     roll_cost_accum = 0.0
     roll_notes: List[str] = []
@@ -306,16 +310,17 @@ def backtest_macro_strategy(
         if pos != 0 and new_pos == pos and bool(is_rolls[t]):
             prev_c = str(contracts[t - 1])
             curr_c = str(contracts[t])
-            roll_dt = str(df.index[t])[:10]
+            r_info = ny_date_to_bjt_settle(df.index[t])
             costs[t] += roll_fee_unit
             roll_cost_accum += roll_fee_unit
-            roll_notes.append(f"{roll_dt} 移仓换月 {prev_c}→{curr_c} (扣展期费${roll_fee_unit:.1f})")
+            roll_notes.append(f"{r_info['short_bjt']} [美东{str(df.index[t])[5:10]}] 移仓换月 {prev_c}→{curr_c} (扣展期费${roll_fee_unit:.1f})")
             if entry_events:
                 entry_events[-1]["target"] = f"{entry_contract}→{curr_c} (已换月)"
 
         if new_pos != pos:
             costs[t] += abs(new_pos - pos) * half_rt
             date_str = str(df.index[t])[:10]
+            t_info = ny_date_to_bjt_settle(df.index[t], now_bjt=now_bjt)
             c_t = str(contracts[t])
             px_desc = f"{c_t} {format_price_dual(float(raw_closes[t]), cfg.symbol)}"
             if pos != 0:
@@ -347,9 +352,9 @@ def backtest_macro_strategy(
                         "strategy_key": "s3",
                         "strategy_label": f"策略三(基本面 {c_t})",
                         "target": target_str,
-                        "time_bjt": f"{date_str} (美盘收盘)",
-                        "sort_ts": f"{date_str} 06:00",
-                        "entry_time_bjt": entry_date_str,
+                        "time_bjt": t_info["label_bjt"],
+                        "sort_ts": t_info["sort_ts"],
+                        "entry_time_bjt": entry_bjt_short,
                         "direction_cn": "平多离场" if pos == 1 else "平空离场",
                         "price_desc": px_desc,
                         "hold_desc": f"{held} 交易日",
@@ -364,6 +369,7 @@ def backtest_macro_strategy(
                 entry_idx = t
                 entry_score_val = float(s)
                 entry_date_str = date_str
+                entry_bjt_short = str(t_info["short_bjt"])
                 entry_contract = c_t
                 roll_cost_accum = 0.0
                 roll_notes = []
@@ -377,8 +383,8 @@ def backtest_macro_strategy(
                         "strategy_key": "s3",
                         "strategy_label": f"策略三(基本面 {c_t})",
                         "target": c_t,
-                        "time_bjt": f"{date_str} (美盘收盘)",
-                        "sort_ts": f"{date_str} 06:00",
+                        "time_bjt": t_info["label_bjt"],
+                        "sort_ts": t_info["sort_ts"],
                         "direction_cn": "建仓做多" if new_pos == 1 else "建仓做空",
                         "price_desc": px_desc,
                         "reason_cn": entry_reason,
@@ -545,11 +551,14 @@ def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str,
             else f"当前空仓待命，等待综合得分突破 ±{cfg.entry_thresh:.2f}"
         )
 
+    bar_info = ny_date_to_bjt_settle(df.index[-1], now_bjt=datetime.now(ZoneInfo("Asia/Shanghai")))
+
     return {
         "strategy_name": cfg.name,
         "contract": spec.active_contract,
         "symbol": cfg.symbol,
         "date": str(df.index[-1])[:10],
+        "bar_time_bjt": bar_info["label_bjt"],
         "signal": sig,
         "badge_class": badge_class,
         "just_exited": just_exited,

@@ -205,7 +205,7 @@ function render(d) {
   latestPayload = d;
   const ys = d.yield_snapshot || {};
   document.getElementById("metaLine").innerText =
-    `云端更新: ${d.generated_at_bjt} BJT | 2Y=${ys.nom_2y}% 5Y=${ys.nom_5y}% 10Y=${ys.nom_10y}% (实际${ys.real_10y}%) 30Y=${ys.nom_30y}% | ${d.active_contract_note}`;
+    `全站统一北京时间: ${d.generated_at_bjt} BJT | 官方收益率(${ys.as_of_bjt || ys.as_of_date || ""}): 2Y=${ys.nom_2y}% 5Y=${ys.nom_5y}% 10Y=${ys.nom_10y}% (实际${ys.real_10y}%) 30Y=${ys.nom_30y}% | ${d.active_contract_note}`;
 
   const s1 = d.strategy_1, s2 = d.strategy_2, s3 = d.strategy_3;
   document.getElementById("cards").innerHTML = `
@@ -213,7 +213,7 @@ function render(d) {
       <h3>策略一: 1H量化技术 (${s1.contract})</h3>
       <div class="badge ${s1.badge_class || s1.signal}">${s1.action_cn}</div>
       <div class="kv">
-        <div><strong>最新K线(BJT):</strong> ${s1.bar_time_bjt}</div>
+        <div><strong>行情时间:</strong> ${s1.bar_time_bjt}</div>
         <div><strong>最新价格:</strong> ${s1.price_dual}</div>
         <div><strong>保护止损:</strong> ${s1.stop_loss_dual} | <strong>目标均线:</strong> ${s1.take_profit_dual}</div>
         <div><strong>逻辑:</strong> ${s1.reason_cn}</div>
@@ -227,6 +227,7 @@ function render(d) {
       <h3>策略二: 曲线中性 (${s2.pair_label})</h3>
       <div class="badge ${s2.badge_class || s2.signal}">${s2.action_cn}</div>
       <div class="kv">
+        <div><strong>行情基准:</strong> ${s2.bar_time_bjt || ""}</div>
         <div><strong>当前价差 Z-Score:</strong> ${s2.zscore > 0 ? "+" : ""}${s2.zscore} (入场阈值 ±${s2.entry_z})</div>
         <div><strong>Leg 1 (${s2.leg1_contract} x${s2.leg1_lots}):</strong> ${s2.leg1_price_dual}</div>
         <div><strong>Leg 2 (${s2.leg2_contract} x${s2.leg2_lots}):</strong> ${s2.leg2_price_dual}</div>
@@ -242,6 +243,7 @@ function render(d) {
       <h3>策略三: 基本面+新闻 (${s3.contract})</h3>
       <div class="badge ${s3.badge_class || s3.signal}">${s3.action_cn}</div>
       <div class="kv">
+        <div><strong>行情基准:</strong> ${s3.bar_time_bjt || ""}</div>
         <div><strong>模型得分:</strong> ${s3.macro_score > 0 ? "+" : ""}${s3.macro_score} | <strong>新闻情绪:</strong> ${d.news.aggregate_score > 0 ? "+" : ""}${d.news.aggregate_score} (${d.news.regime_cn})</div>
         <div><strong>最新价格:</strong> ${s3.price_dual} | <strong>日线ATR止损:</strong> ${s3.stop_loss_dual}</div>
         <div><strong>10Y收益率 vs 宏观预测:</strong> ${s3.actual_yield_10y}% vs ${s3.fv_yield_10y_pred}%</div>

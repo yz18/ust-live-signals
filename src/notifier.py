@@ -110,7 +110,7 @@ def format_signal_digest(
     ys = report.get("yield_snapshot", {})
     lines = [
         f"{header_tag}{report['generated_at_bjt']} (BJT)",
-        f"美债曲线({ys.get('as_of_date', '')}): 2Y={ys.get('nom_2y')}% | 5Y={ys.get('nom_5y')}% | 10Y={ys.get('nom_10y')}% | 30Y={ys.get('nom_30y')}%",
+        f"美债曲线({ys.get('as_of_bjt') or ys.get('as_of_date', '')}): 2Y={ys.get('nom_2y')}% | 5Y={ys.get('nom_5y')}% | 10Y={ys.get('nom_10y')}% | 30Y={ys.get('nom_30y')}%",
         f"1) 1H技术({s1['contract']}): {s1['action_cn']} | 现价 {s1['price_dual']} | 止损 {s1['stop_loss_dual']}",
         f"2) 曲线中性({s2['pair_label']}): {s2['action_cn']} | Z={s2['zscore']:+.2f} | 预计回归 {s2['expected_reversion_days']} 天",
         f"3) 基本面({s3['contract']}): {s3['action_cn']} | 宏观得分 {s3['macro_score']:+.2f} | 新闻 {news['aggregate_score']:+.2f} ({news['regime_cn']})",

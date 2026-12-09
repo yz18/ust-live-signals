@@ -23,7 +23,7 @@ BJT = ZoneInfo("Asia/Shanghai")
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
-from src.contracts import get_roll_schedule_info
+from src.contracts import get_roll_schedule_info, ny_date_to_bjt_settle
 from src.data_loader import load_all_market_data
 from src.news_sentiment import fetch_live_macro_news
 from src.notifier import dispatch_notifications
@@ -91,9 +91,13 @@ def generate_live_report(use_cache: bool = False) -> Dict[str, object]:
 
     # Latest yield curve snapshot from Treasury.gov
     tgov = mkt["treasury_gov"]
-    last_y = tgov.dropna(subset=["nom_10y"]).iloc[-1]
+    tgov_clean = tgov.dropna(subset=["nom_10y"])
+    last_y = tgov_clean.iloc[-1]
+    as_of_ny = str(tgov_clean.index[-1])[:10]
+    ys_bjt = ny_date_to_bjt_settle(as_of_ny)
     yield_snapshot = {
-        "as_of_date": str(tgov.dropna(subset=["nom_10y"]).index[-1])[:10],
+        "as_of_date": as_of_ny,
+        "as_of_bjt": f"{ys_bjt['short_bjt']} (美东{as_of_ny[5:]}官方收盘)",
         "nom_2y": round(float(last_y.get("nom_2y", float("nan"))), 3),
         "nom_5y": round(float(last_y.get("nom_5y", float("nan"))), 3),
         "nom_10y": round(float(last_y.get("nom_10y", float("nan"))), 3),

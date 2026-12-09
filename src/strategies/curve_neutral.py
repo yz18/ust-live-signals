@@ -17,13 +17,15 @@ Provides:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 from scipy import stats
 
-from src.contracts import decimal_to_cbots_32nds, format_price_dual, get_active_contract, get_spec
+from src.contracts import decimal_to_cbots_32nds, format_price_dual, get_active_contract, get_spec, ny_date_to_bjt_settle
 
 
 @dataclass(frozen=True)
@@ -360,10 +362,12 @@ def backtest_curve_spread(
     entry_events: List[Dict[str, object]] = []
     exit_events: List[Dict[str, object]] = []
 
+    now_bjt = datetime.now(ZoneInfo("Asia/Shanghai"))
     pos = 0
     entry_idx = -1
     entry_z_val = 0.0
     entry_date_str = ""
+    entry_bjt_short = ""
     entry_c1 = ""
     entry_c2 = ""
     roll_cost_accum = 0.0
@@ -414,11 +418,11 @@ def backtest_curve_spread(
                 new_pos = -1
 
         if pos != 0 and new_pos == pos and bool(is_rolls[t]):
-            date_str = str(df.index[t])[:10]
+            r_info = ny_date_to_bjt_settle(df.index[t])
             costs[t] += roll_fee_spread
             roll_cost_accum += roll_fee_spread
             roll_notes.append(
-                f"{date_str} 双腿展期换月 {c1_vals[t - 1]}/{c2_vals[t - 1]}→{c1_vals[t]}/{c2_vals[t]} (扣展期费${roll_fee_spread:.1f})"
+                f"{r_info['short_bjt']} [美东{str(df.index[t])[5:10]}] 双腿展期换月 {c1_vals[t - 1]}/{c2_vals[t - 1]}→{c1_vals[t]}/{c2_vals[t]} (扣展期费${roll_fee_spread:.1f})"
             )
             if entry_events:
                 entry_events[-1]["target"] = (
@@ -428,6 +432,7 @@ def backtest_curve_spread(
         if new_pos != pos:
             costs[t] += abs(new_pos - pos) * half_rt_cost
             date_str = str(df.index[t])[:10]
+            t_info = ny_date_to_bjt_settle(df.index[t], now_bjt=now_bjt)
             c1_t, c2_t = str(c1_vals[t]), str(c2_vals[t])
             px_desc = (
                 f"{c1_t} {format_price_dual(float(raw1_vals[t]), pair.short_leg)} / "
@@ -463,9 +468,9 @@ def backtest_curve_spread(
                         "strategy_key": "s2",
                         "strategy_label": f"策略二({pair.pair_id})",
                         "target": exit_target,
-                        "time_bjt": f"{date_str} (美盘收盘)",
-                        "sort_ts": f"{date_str} 06:00",
-                        "entry_time_bjt": entry_date_str,
+                        "time_bjt": t_info["label_bjt"],
+                        "sort_ts": t_info["sort_ts"],
+                        "entry_time_bjt": entry_bjt_short,
                         "direction_cn": "平做陡曲线" if pos == 1 else "平做平曲线",
                         "price_desc": px_desc,
                         "hold_desc": f"{held} 交易日",
@@ -480,6 +485,7 @@ def backtest_curve_spread(
                 entry_idx = t
                 entry_z_val = z
                 entry_date_str = date_str
+                entry_bjt_short = str(t_info["short_bjt"])
                 entry_c1, entry_c2 = c1_t, c2_t
                 roll_cost_accum = 0.0
                 roll_notes = []
@@ -498,8 +504,8 @@ def backtest_curve_spread(
                         "strategy_key": "s2",
                         "strategy_label": f"策略二({pair.pair_id})",
                         "target": entry_target,
-                        "time_bjt": f"{date_str} (美盘收盘)",
-                        "sort_ts": f"{date_str} 06:00",
+                        "time_bjt": t_info["label_bjt"],
+                        "sort_ts": t_info["sort_ts"],
                         "direction_cn": side_cn,
                         "price_desc": px_desc,
                         "reason_cn": entry_reason,
@@ -709,10 +715,13 @@ def extract_live_curve_signal(curve_selection: Dict[str, object]) -> Dict[str, o
             else f"当前空仓待命，等待 |Z| >= {best['entry_z']:.2f} 触发"
         )
 
+    bar_info = ny_date_to_bjt_settle(df.index[-1], now_bjt=datetime.now(ZoneInfo("Asia/Shanghai")))
+
     return {
         "pair_id": pair.pair_id,
         "pair_label": pair.label_cn,
         "date": str(df.index[-1])[:10],
+        "bar_time_bjt": bar_info["label_bjt"],
         "signal": sig,
         "badge_class": badge_class,
         "just_exited": just_exited,

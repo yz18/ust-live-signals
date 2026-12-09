@@ -99,18 +99,19 @@ BOND_LEXICON: Dict[str, float] = {
 
 NEGATIONS = ("not", "no", "unlikely", "less", "never", "without", "fails to", "fades")
 
-# Key recurring & Dec 2026 - Jan 2027 US Macro Event Risk Windows (BJT = UTC+8)
+# Key recurring & Dec 2026 - Jan 2027 US Macro Event Risk Windows (100% Beijing Time BJT = UTC+8)
 MACRO_EVENT_CALENDAR: List[Dict[str, str]] = [
-    {"date": "2026-12-08", "time_bjt": "23:00", "event": "10Y/30Y Treasury Auction Week Begins (3Y Note Auction 02:00+1)", "impact": "HIGH"},
-    {"date": "2026-12-09", "time_bjt": "02:00", "event": "US 10-Year Treasury Note Auction (02:00 BJT Dec 10)", "impact": "HIGH"},
-    {"date": "2026-12-10", "time_bjt": "21:30", "event": "US Initial Jobless Claims + 30Y Bond Auction (02:00 BJT Dec 11)", "impact": "HIGH"},
-    {"date": "2026-12-11", "time_bjt": "21:30", "event": "US CPI / PPI Inflation Release Window", "impact": "CRITICAL"},
-    {"date": "2026-12-16", "time_bjt": "03:00", "event": "FOMC Rate Decision & Powell Press Conference (Dec 16-17 Window)", "impact": "CRITICAL"},
-    {"date": "2026-12-17", "time_bjt": "21:30", "event": "US Initial Jobless Claims & Philly Fed", "impact": "MEDIUM"},
-    {"date": "2026-12-23", "time_bjt": "21:30", "event": "US Core PCE / GDP Revision (Pre-Christmas Thin Liquidity)", "impact": "HIGH"},
-    {"date": "2026-12-25", "time_bjt": "ALL DAY", "event": "Christmas Holiday - CME Closed / Thin Book Caution", "impact": "HOLIDAY"},
-    {"date": "2027-01-01", "time_bjt": "ALL DAY", "event": "New Year's Day - CME Closed", "impact": "HOLIDAY"},
-    {"date": "2027-01-08", "time_bjt": "21:30", "event": "US Nonfarm Payrolls (NFP) & Unemployment Rate", "impact": "CRITICAL"},
+    {"date": "2026-12-09", "time_bjt": "02:00 BJT", "event": "美国 3年期国债拍卖结果 (美东12-08 13:00)", "impact": "HIGH"},
+    {"date": "2026-12-10", "time_bjt": "02:00 BJT", "event": "美国 10年期国债拍卖结果 (美东12-09 13:00)", "impact": "HIGH"},
+    {"date": "2026-12-10", "time_bjt": "21:30 BJT", "event": "美国初请失业金人数 (美东12-10 08:30)", "impact": "HIGH"},
+    {"date": "2026-12-11", "time_bjt": "02:00 BJT", "event": "美国 30年期国债拍卖结果 (美东12-10 13:00)", "impact": "HIGH"},
+    {"date": "2026-12-11", "time_bjt": "21:30 BJT", "event": "美国 CPI / PPI 通胀数据发布窗口 (美东12-11 08:30)", "impact": "CRITICAL"},
+    {"date": "2026-12-17", "time_bjt": "03:00 BJT", "event": "美联储 FOMC 利率决议 & 鲍威尔发布会 (美东12-16 14:00)", "impact": "CRITICAL"},
+    {"date": "2026-12-17", "time_bjt": "21:30 BJT", "event": "美国初请失业金 & 费城联储制造业指数 (美东12-17 08:30)", "impact": "MEDIUM"},
+    {"date": "2026-12-23", "time_bjt": "21:30 BJT", "event": "美国核心 PCE 物价 / GDP 终值 (圣诞前薄流动性窗口)", "impact": "HIGH"},
+    {"date": "2026-12-25", "time_bjt": "全天休市 BJT", "event": "圣诞节假期 - CME 美债期货休市", "impact": "HOLIDAY"},
+    {"date": "2027-01-01", "time_bjt": "全天休市 BJT", "event": "元旦假期 - CME 美债期货休市", "impact": "HOLIDAY"},
+    {"date": "2027-01-08", "time_bjt": "21:30 BJT", "event": "美国 12月非农就业报告 NFP (美东01-08 08:30)", "impact": "CRITICAL"},
 ]
 
 
@@ -169,7 +170,7 @@ def _build_news_item(
         "source": source_name,
         "title": title,
         "link": link,
-        "pub_bjt": pub_dt.astimezone(BJT).strftime("%m-%d %H:%M"),
+        "pub_bjt": pub_dt.astimezone(BJT).strftime("%m-%d %H:%M BJT"),
         "age_hours": round(age_hours, 1),
         "score": round(score, 3),
         "weight": round(recency_w, 3),
@@ -260,9 +261,17 @@ def fetch_live_macro_news(max_items: int = 20) -> Dict[str, object]:
     else:
         regime_cn = "消息面中性"
 
-    # Upcoming macro event risk warning (next 72h from today)
-    today_str = datetime.now(BJT).strftime("%Y-%m-%d")
-    upcoming = [ev for ev in MACRO_EVENT_CALENDAR if ev["date"] >= today_str][:4]
+    # Upcoming macro event risk warning strictly in Beijing Time (BJT)
+    now_bjt_hm = datetime.now(BJT).strftime("%Y-%m-%d %H:%M")
+    today_str = now_bjt_hm[:10]
+    upcoming: List[Dict[str, str]] = []
+    for ev in MACRO_EVENT_CALENDAR:
+        if re.match(r"^\d{2}:\d{2}", ev["time_bjt"]):
+            if f"{ev['date']} {ev['time_bjt'][:5]}" >= now_bjt_hm:
+                upcoming.append(ev)
+        elif ev["date"] >= today_str:
+            upcoming.append(ev)
+    upcoming = upcoming[:5]
 
     news_cache = Path(__file__).resolve().parent.parent / "data" / "cache" / "last_news.json"
     news_cache.parent.mkdir(parents=True, exist_ok=True)
@@ -285,6 +294,10 @@ def fetch_live_macro_news(max_items: int = 20) -> Dict[str, object]:
         try:
             cached = json.loads(news_cache.read_text(encoding="utf-8"))
             cached["upcoming_events"] = upcoming
+            for it in cached.get("top_headlines", []) or []:
+                pub_s = str(it.get("pub_bjt", ""))
+                if pub_s and not pub_s.endswith("BJT"):
+                    it["pub_bjt"] = f"{pub_s} BJT"
             return cached
         except Exception:
             pass
