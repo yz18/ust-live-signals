@@ -84,7 +84,11 @@ def _post_json(url: str, payload: Dict[str, object]) -> bool:
         return False
 
 
-def format_signal_digest(report: Dict[str, object], header_tag: str = "【美债期货实盘信号】") -> str:
+def format_signal_digest(
+    report: Dict[str, object],
+    header_tag: str = "【美债期货实盘信号】",
+    closed_keys: List[str] | None = None,
+) -> str:
     s1 = report["strategy_1"]
     s2 = report["strategy_2"]
     s3 = report["strategy_3"]
@@ -97,6 +101,13 @@ def format_signal_digest(report: Dict[str, object], header_tag: str = "【美债
         f"2) 曲线中性({s2['pair_label']}): {s2['action_cn']} | Z={s2['zscore']:+.2f} | 预计回归 {s2['expected_reversion_days']} 天",
         f"3) 基本面({s3['contract']}): {s3['action_cn']} | 宏观得分 {s3['macro_score']:+.2f} | 新闻 {news['aggregate_score']:+.2f} ({news['regime_cn']})",
     ]
+    exit_notes: List[str] = []
+    for k, s_obj, name in [("s1", s1, "策略一"), ("s2", s2, "策略二"), ("s3", s3, "策略三")]:
+        if s_obj.get("just_exited") or (closed_keys and k in closed_keys):
+            reason = s_obj.get("last_exit_reason") or s_obj.get("action_cn")
+            exit_notes.append(f"🚨 {name}平仓提醒: {reason}")
+    if exit_notes:
+        lines.extend(exit_notes)
     return "\n".join(lines)
 
 
@@ -123,13 +134,25 @@ def dispatch_notifications(
     }
     prev_state = _load_last_state()
     changed_keys: List[str] = [k for k, v in curr_state.items() if prev_state.get(k) != v]
+    closed_keys: List[str] = [
+        k for k in changed_keys if prev_state.get(k) not in (None, "", "FLAT") and curr_state[k] == "FLAT"
+    ]
+    opened_keys: List[str] = [
+        k for k in changed_keys if curr_state[k] != "FLAT"
+    ]
 
     only_on_change = bool(notif_cfg.get("push_on_signal_change_only", True))
     heartbeat = bool(notif_cfg.get("push_hourly_heartbeat", False))
     bjt_hour = datetime.now(BJT).hour
     cloud_briefing = cloud_mode and (bjt_hour in (9, 21))
 
-    if changed_keys:
+    if closed_keys and opened_keys:
+        header_tag = "【🚨美债平仓+新建仓信号】"
+    elif closed_keys:
+        header_tag = "【🚨美债平仓离场信号】"
+    elif opened_keys:
+        header_tag = "【🚀美债新建仓信号】"
+    elif changed_keys:
         header_tag = "【🚨美债实盘信号变动】"
     elif force_push:
         header_tag = "【✅美债云端推送测试】"
@@ -147,7 +170,7 @@ def dispatch_notifications(
         or cloud_briefing
     )
 
-    digest = format_signal_digest(report, header_tag=header_tag)
+    digest = format_signal_digest(report, header_tag=header_tag, closed_keys=closed_keys)
     title = f"{header_tag} {report['generated_at_bjt']} BJT"
     sent_channels: List[str] = []
 

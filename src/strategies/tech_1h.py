@@ -190,9 +190,21 @@ def backtest_tech_1h(
     pnl_gross = np.zeros(n, dtype=float)
     costs = np.zeros(n, dtype=float)
     trade_log: List[Dict[str, object]] = []
+    entry_events: List[Dict[str, object]] = []
+    exit_events: List[Dict[str, object]] = []
+
+    raw_closes = ind["raw_close"].values
+    has_tz = ind.index.tz is not None
+
+    def _fmt_bjt(ts_val) -> str:
+        if has_tz:
+            return ts_val.tz_convert("Asia/Shanghai").strftime("%Y-%m-%d %H:%M")
+        return str(ts_val)[:16]
 
     pos = 0
     entry_idx = -1
+    entry_z_val = 0.0
+    entry_bjt = ""
     extreme_px = 0.0
     stop_px = np.nan
     half_rt_cost = 0.5 * spec.round_trip_cost_usd * lots
@@ -206,6 +218,8 @@ def backtest_tech_1h(
         can_enter = bool(active_sess[t]) if cfg.active_bjt_only else True
         held_bars = t - entry_idx if pos != 0 else 0
         new_pos = pos
+        exit_type_cn = ""
+        exit_reason_cn = ""
 
         if cfg.mode == "bollinger_meanrev":
             z = bb_z[t]
@@ -215,11 +229,31 @@ def backtest_tech_1h(
             max_hold = 48
 
             if pos == 1:
-                if z >= -exit_z or z <= -stop_z or held_bars >= max_hold:
+                if z >= -exit_z:
                     new_pos = 0
+                    exit_type_cn = "均值回归止盈"
+                    exit_reason_cn = f"均值回归达标: BB_Z从 {entry_z_val:+.2f} 回归至 {z:+.2f} (目标 >= {-exit_z:+.2f})"
+                elif z <= -stop_z:
+                    new_pos = 0
+                    exit_type_cn = "极端破位止损"
+                    exit_reason_cn = f"风险保护止损: BB_Z跌至 {z:+.2f} 触及 -{stop_z:.1f}σ 止损线"
+                elif held_bars >= max_hold:
+                    new_pos = 0
+                    exit_type_cn = "时间到期平仓"
+                    exit_reason_cn = f"持仓满 {max_hold} 小时时间止损离场 (离场BB_Z={z:+.2f})"
             elif pos == -1:
-                if z <= exit_z or z >= stop_z or held_bars >= max_hold:
+                if z <= exit_z:
                     new_pos = 0
+                    exit_type_cn = "均值回归止盈"
+                    exit_reason_cn = f"均值回归达标: BB_Z从 {entry_z_val:+.2f} 回归至 {z:+.2f} (目标 <= {exit_z:+.2f})"
+                elif z >= stop_z:
+                    new_pos = 0
+                    exit_type_cn = "极端破位止损"
+                    exit_reason_cn = f"风险保护止损: BB_Z升至 {z:+.2f} 触及 +{stop_z:.1f}σ 止损线"
+                elif held_bars >= max_hold:
+                    new_pos = 0
+                    exit_type_cn = "时间到期平仓"
+                    exit_reason_cn = f"持仓满 {max_hold} 小时时间止损离场 (离场BB_Z={z:+.2f})"
 
             if new_pos == 0 and pos == 0 and can_enter:
                 if -(stop_z - 0.3) < z <= -entry_z:
@@ -235,18 +269,26 @@ def backtest_tech_1h(
                     stop_px = max(stop_px, trail) if np.isfinite(stop_px) else trail
                     if c <= stop_px:
                         new_pos = 0
+                        exit_type_cn = "ATR跟踪止损"
+                        exit_reason_cn = "触发ATR吊灯追踪止损"
                 else:
                     extreme_px = min(extreme_px, c)
                     trail = extreme_px + cfg.param_b * a
                     stop_px = min(stop_px, trail) if np.isfinite(stop_px) else trail
                     if c >= stop_px:
                         new_pos = 0
+                        exit_type_cn = "ATR跟踪止损"
+                        exit_reason_cn = "触发ATR吊灯追踪止损"
 
             if cfg.mode == "ema_regime":
                 if pos == 1 and held_bars >= cfg.min_hold_bars and ema_f[t] < ema_s[t]:
                     new_pos = 0
+                    exit_type_cn = "均线死叉平仓"
+                    exit_reason_cn = "快线EMA下穿慢线EMA离场"
                 elif pos == -1 and held_bars >= cfg.min_hold_bars and ema_f[t] > ema_s[t]:
                     new_pos = 0
+                    exit_type_cn = "均线金叉平仓"
+                    exit_reason_cn = "快线EMA上穿慢线EMA离场"
                 if new_pos == 0 and can_enter and ers[t] >= cfg.param_a:
                     if ema_f[t] > ema_s[t] and c > ema_f[t]:
                         new_pos = 1
@@ -256,8 +298,12 @@ def backtest_tech_1h(
             elif cfg.mode == "trend_pullback":
                 if pos == 1 and held_bars >= cfg.min_hold_bars and (pzs[t] >= 0.4 or ema_f[t] < ema_s[t]):
                     new_pos = 0
+                    exit_type_cn = "目标回归/趋势反转"
+                    exit_reason_cn = f"Pullback_Z={pzs[t]:+.2f} 或趋势反转平多"
                 elif pos == -1 and held_bars >= cfg.min_hold_bars and (pzs[t] <= -0.4 or ema_f[t] > ema_s[t]):
                     new_pos = 0
+                    exit_type_cn = "目标回归/趋势反转"
+                    exit_reason_cn = f"Pullback_Z={pzs[t]:+.2f} 或趋势反转平空"
                 if new_pos == 0 and can_enter:
                     if ema_f[t] > ema_s[t] and pzs[t] <= -cfg.param_a:
                         new_pos = 1
@@ -267,24 +313,65 @@ def backtest_tech_1h(
         if new_pos != pos:
             costs[t] = abs(new_pos - pos) * half_rt_cost
             if pos != 0:
+                net_trade_usd = round(
+                    float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots), 2
+                )
+                exit_bjt = _fmt_bjt(ind.index[t])
                 trade_log.append(
                     {
                         "entry_time": str(ind.index[entry_idx]),
                         "exit_time": str(ind.index[t]),
                         "side": "LONG" if pos == 1 else "SHORT",
                         "hold_hours": t - entry_idx,
-                        "net_usd": round(
-                            float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots), 2
-                        ),
+                        "net_usd": net_trade_usd,
                     }
                 )
+                exit_events.append(
+                    {
+                        "strategy_key": "s1",
+                        "strategy_label": f"策略一(1H {spec.active_contract})",
+                        "target": spec.active_contract,
+                        "time_bjt": exit_bjt,
+                        "sort_ts": exit_bjt,
+                        "entry_time_bjt": entry_bjt,
+                        "direction_cn": "平多离场" if pos == 1 else "平空离场",
+                        "price_desc": format_price_dual(float(raw_closes[t]), cfg.symbol),
+                        "hold_desc": f"{t - entry_idx} 小时",
+                        "net_usd": net_trade_usd,
+                        "exit_type_cn": exit_type_cn or "信号平仓",
+                        "reason_cn": exit_reason_cn or "触发系统离场条件",
+                    }
+                )
+                if entry_events:
+                    entry_events[-1]["status_cn"] = "已平仓完结"
             if new_pos != 0:
                 entry_idx = t
+                entry_z_val = float(bb_z[t])
+                entry_bjt = _fmt_bjt(ind.index[t])
                 extreme_px = c
                 if cfg.mode == "bollinger_meanrev":
                     stop_px = bb_m[t] - cfg.param_b * bb_sd[t] if new_pos == 1 else bb_m[t] + cfg.param_b * bb_sd[t]
+                    entry_reason = (
+                        f"72H布林Z={'跌至 ' if new_pos == 1 else '升至 '}{entry_z_val:+.2f} "
+                        f"(阈值 ±{cfg.param_a:.1f})，触发{'超跌做多' if new_pos == 1 else '超涨做空'}"
+                    )
                 else:
                     stop_px = c - cfg.param_b * a if new_pos == 1 else c + cfg.param_b * a
+                    entry_reason = f"{cfg.mode} 信号触发{'做多' if new_pos == 1 else '做空'}"
+                entry_events.append(
+                    {
+                        "strategy_key": "s1",
+                        "strategy_label": f"策略一(1H {spec.active_contract})",
+                        "target": spec.active_contract,
+                        "time_bjt": entry_bjt,
+                        "sort_ts": entry_bjt,
+                        "direction_cn": "建仓做多" if new_pos == 1 else "建仓做空",
+                        "price_desc": format_price_dual(float(raw_closes[t]), cfg.symbol),
+                        "reason_cn": entry_reason,
+                        "status_cn": "当前持仓中",
+                        "held_bars": 0,
+                    }
+                )
             else:
                 stop_px = np.nan
 
@@ -297,6 +384,9 @@ def backtest_tech_1h(
             else:
                 stop_levels[t] = stop_px
                 target_levels[t] = c + 2.0 * cfg.param_b * a if pos == 1 else c - 2.0 * cfg.param_b * a
+
+    if pos != 0 and entry_events:
+        entry_events[-1]["held_bars"] = (n - 1) - entry_idx
 
     net_pnl = pnl_gross - costs
     res_df = pd.DataFrame(
@@ -365,6 +455,8 @@ def backtest_tech_1h(
         "spec": spec,
         "df": res_df,
         "trades": trade_log,
+        "entry_events": entry_events,
+        "exit_events": exit_events,
         "metrics_all": _metrics(df_active, trade_log),
         "metrics_is": _metrics(df_is, trades_is) if len(df_is) > 50 else {},
         "metrics_oos": _metrics(df_oos, trades_oos) if len(df_oos) > 50 else {},
@@ -430,15 +522,47 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
             f"趋势效率ER={last['er']:.2f} | 1H ATR={atr:.4f}"
         )
 
+    just_exited = (prev_pos != 0 and pos == 0)
+    last_exit = bt_result.get("exit_events", [])[-1] if bt_result.get("exit_events") else None
+    last_entry = bt_result.get("entry_events", [])[-1] if bt_result.get("entry_events") else None
+
     if pos == 1:
         action_cn = "做多 (超跌均值回归多单)" if prev_pos != 1 else "持有做多 (回归目标均线)"
         sig = "LONG"
+        badge_class = "LONG"
     elif pos == -1:
         action_cn = "做空 (超涨均值回归空单)" if prev_pos != -1 else "持有做空 (回归目标均线)"
         sig = "SHORT"
+        badge_class = "SHORT"
     else:
-        action_cn = f"空仓观望 (等待 |BB_Z| >= {cfg.param_a:.1f} 触发)" if prev_pos == 0 else "平仓观望 (已回归均线/止损)"
         sig = "FLAT"
+        if just_exited and last_exit:
+            badge_class = "EXIT_ALERT"
+            action_cn = f"🚨 平仓离场 ({last_exit['exit_type_cn']}): 请平掉 {spec.active_contract} 原{'多' if prev_pos == 1 else '空'}单"
+        else:
+            badge_class = "FLAT"
+            action_cn = f"空仓观望 (等待 |BB_Z| >= {cfg.param_a:.1f} 触发)"
+
+    if pos != 0 and last_entry:
+        lifecycle_cn = f"首次触发: {last_entry['time_bjt']} @ {last_entry['price_desc']} (已持仓 {last_entry.get('held_bars', 0)}h / 上限48h)"
+        abs_z = abs(float(last["bb_z"]))
+        if abs_z >= 1.5:
+            catchup_advice_cn = "✅ 仍处有效偏离区(|BB_Z|>=1.5)，早起未建仓者可轻仓补入"
+        elif abs_z >= 0.8:
+            catchup_advice_cn = "⚠️ 已回归过半(0.8<=|BB_Z|<1.5)，新仓盈亏比不足不追（原仓继续持有）"
+        else:
+            catchup_advice_cn = "⛔ 已接近均线止盈区(|BB_Z|<0.8)，严禁追单（原仓等待平仓信号）"
+    else:
+        lifecycle_cn = (
+            f"最近平仓: {last_exit['time_bjt']} | {last_exit['exit_type_cn']} ({last_exit['net_usd']:+.1f} USD)"
+            if last_exit
+            else "近期暂无已完结交易"
+        )
+        catchup_advice_cn = (
+            f"🚨 刚刚触发平仓: {last_exit['reason_cn']}"
+            if (just_exited and last_exit)
+            else f"当前空仓待命，等待 |BB_Z| >= {cfg.param_a:.1f} 触发新信号"
+        )
 
     bar_bjt = df.index[-1].tz_convert("Asia/Shanghai").strftime("%Y-%m-%d %H:%M") if df.index.tz is not None else str(df.index[-1])
 
@@ -448,6 +572,8 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
         "symbol": cfg.symbol,
         "bar_time_bjt": bar_bjt,
         "signal": sig,
+        "badge_class": badge_class,
+        "just_exited": just_exited,
         "position": pos,
         "action_cn": action_cn,
         "price": round(raw_px, 4),
@@ -460,4 +586,9 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
         "bb_z": round(float(last["bb_z"]), 2),
         "atr_pts": round(atr, 4),
         "reason_cn": reason_cn,
+        "lifecycle_cn": lifecycle_cn,
+        "catchup_advice_cn": catchup_advice_cn,
+        "last_exit_reason": last_exit["reason_cn"] if last_exit else "",
+        "recent_entries": list(bt_result.get("entry_events", [])[-5:][::-1]),
+        "recent_exits": list(bt_result.get("exit_events", [])[-5:][::-1]),
     }

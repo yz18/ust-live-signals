@@ -335,15 +335,20 @@ def backtest_curve_spread(
     n = len(df)
     z_vals = df["zscore"].values
     diff_usd = df["steepener_diff_usd"].values
+    raw1_vals = df["raw1"].values
+    raw2_vals = df["raw2"].values
 
     pos_arr = np.zeros(n, dtype=float)  # +1 = Steepener (+short_leg -long_leg), -1 = Flattener
     pnl_gross = np.zeros(n, dtype=float)
     costs = np.zeros(n, dtype=float)
     trade_log: List[Dict[str, object]] = []
+    entry_events: List[Dict[str, object]] = []
+    exit_events: List[Dict[str, object]] = []
 
     pos = 0
     entry_idx = -1
     entry_z_val = 0.0
+    entry_date_str = ""
 
     for t in range(1, n):
         if pos != 0:
@@ -352,13 +357,35 @@ def backtest_curve_spread(
         z = z_vals[t]
         held = t - entry_idx if pos != 0 else 0
         new_pos = pos
+        exit_type_cn = ""
+        exit_reason_cn = ""
 
         if pos == 1:  # Long steepener (entered at Z <= -entry_z)
-            if z >= -exit_z or z <= -stop_z or held >= max_hold_days:
+            if z >= -exit_z:
                 new_pos = 0
+                exit_type_cn = "均值回归止盈"
+                exit_reason_cn = f"价差回归达标: Z从 {entry_z_val:+.2f} 回升至 {z:+.2f} (目标 >= {-exit_z:+.2f})"
+            elif z <= -stop_z:
+                new_pos = 0
+                exit_type_cn = "极值走阔止损"
+                exit_reason_cn = f"曲线止损离场: Z继续恶化跌破 -{stop_z:.2f} (当前 {z:+.2f})"
+            elif held >= max_hold_days:
+                new_pos = 0
+                exit_type_cn = "时间到期平仓"
+                exit_reason_cn = f"持仓满 {max_hold_days} 个交易日时间止损离场 (离场Z={z:+.2f})"
         elif pos == -1:  # Short steepener / Flattener (entered at Z >= +entry_z)
-            if z <= exit_z or z >= stop_z or held >= max_hold_days:
+            if z <= exit_z:
                 new_pos = 0
+                exit_type_cn = "均值回归止盈"
+                exit_reason_cn = f"价差回归达标: Z从 {entry_z_val:+.2f} 回落至 {z:+.2f} (目标 <= {exit_z:+.2f})"
+            elif z >= stop_z:
+                new_pos = 0
+                exit_type_cn = "极值走阔止损"
+                exit_reason_cn = f"曲线止损离场: Z继续走高突破 +{stop_z:.2f} (当前 {z:+.2f})"
+            elif held >= max_hold_days:
+                new_pos = 0
+                exit_type_cn = "时间到期平仓"
+                exit_reason_cn = f"持仓满 {max_hold_days} 个交易日时间止损离场 (离场Z={z:+.2f})"
 
         if new_pos == 0 and pos == 0:
             if -stop_z < z <= -entry_z:
@@ -368,24 +395,77 @@ def backtest_curve_spread(
 
         if new_pos != pos:
             costs[t] = abs(new_pos - pos) * half_rt_cost
+            date_str = str(df.index[t])[:10]
+            px_desc = (
+                f"{s1.active_contract} {format_price_dual(float(raw1_vals[t]), pair.short_leg)} / "
+                f"{s2.active_contract} {format_price_dual(float(raw2_vals[t]), pair.long_leg)}"
+            )
+            target_desc = f"{pair.short_lots} {s1.active_contract} : {pair.long_lots} {s2.active_contract}"
             if pos != 0:
+                net_trade_usd = round(float(pnl_gross[entry_idx + 1 : t + 1].sum() - rt_cost_total), 2)
                 trade_log.append(
                     {
-                        "entry_date": str(df.index[entry_idx])[:10],
-                        "exit_date": str(df.index[t])[:10],
+                        "entry_date": entry_date_str,
+                        "exit_date": date_str,
                         "side": "STEEPENER" if pos == 1 else "FLATTENER",
                         "entry_z": round(float(entry_z_val), 2),
                         "exit_z": round(float(z), 2),
                         "hold_days": held,
-                        "net_usd": round(float(pnl_gross[entry_idx + 1 : t + 1].sum() - rt_cost_total), 2),
+                        "net_usd": net_trade_usd,
                     }
                 )
+                exit_events.append(
+                    {
+                        "strategy_key": "s2",
+                        "strategy_label": f"策略二({pair.pair_id})",
+                        "target": target_desc,
+                        "time_bjt": f"{date_str} (美盘收盘)",
+                        "sort_ts": f"{date_str} 06:00",
+                        "entry_time_bjt": entry_date_str,
+                        "direction_cn": "平做陡曲线" if pos == 1 else "平做平曲线",
+                        "price_desc": px_desc,
+                        "hold_desc": f"{held} 交易日",
+                        "net_usd": net_trade_usd,
+                        "exit_type_cn": exit_type_cn or "信号平仓",
+                        "reason_cn": exit_reason_cn or "触发曲线离场条件",
+                    }
+                )
+                if entry_events:
+                    entry_events[-1]["status_cn"] = "已平仓完结"
             if new_pos != 0:
                 entry_idx = t
                 entry_z_val = z
+                entry_date_str = date_str
+                side_cn = (
+                    f"建仓做陡 (+{pair.short_lots}{s1.active_contract} / -{pair.long_lots}{s2.active_contract})"
+                    if new_pos == 1
+                    else f"建仓做平 (-{pair.short_lots}{s1.active_contract} / +{pair.long_lots}{s2.active_contract})"
+                )
+                entry_reason = (
+                    f"20日滚动价差Z={'跌破' if new_pos == 1 else '突破'} {z:+.2f} "
+                    f"(极值阈值 ±{entry_z:.2f})，触发均值回归{'做陡' if new_pos == 1 else '做平'}"
+                )
+                entry_events.append(
+                    {
+                        "strategy_key": "s2",
+                        "strategy_label": f"策略二({pair.pair_id})",
+                        "target": target_desc,
+                        "time_bjt": f"{date_str} (美盘收盘)",
+                        "sort_ts": f"{date_str} 06:00",
+                        "direction_cn": side_cn,
+                        "price_desc": px_desc,
+                        "reason_cn": entry_reason,
+                        "status_cn": "当前持仓中",
+                        "held_days": 0,
+                        "entry_z": round(float(z), 2),
+                    }
+                )
 
         pos = new_pos
         pos_arr[t] = pos
+
+    if pos != 0 and entry_events:
+        entry_events[-1]["held_days"] = (n - 1) - entry_idx
 
     df = df.copy()
     df["position"] = pos_arr
@@ -431,6 +511,8 @@ def backtest_curve_spread(
         "pair": pair,
         "df": df,
         "trades": trade_log,
+        "entry_events": entry_events,
+        "exit_events": exit_events,
         "rt_cost_total": rt_cost_total,
         "margin_est_usd": round(margin_est, 0),
         "entry_z": entry_z,
@@ -504,27 +586,83 @@ def extract_live_curve_signal(curve_selection: Dict[str, object]) -> Dict[str, o
     med_days = row_match["median_days_to_half"]
     win_t5 = row_match["win_rate_t5_pct"]
 
+    just_exited = (prev_pos != 0 and pos == 0)
+    last_exit = best.get("exit_events", [])[-1] if best.get("exit_events") else None
+    last_entry = best.get("entry_events", [])[-1] if best.get("entry_events") else None
+    roll_std = float(last["roll_std"]) if np.isfinite(last["roll_std"]) else 0.0
+
     if pos == 1:
         sig = "STEEPENER"
+        badge_class = "STEEPENER"
         action_cn = (
             f"做陡曲线 (Steepener): 买入 {pair.short_lots}手 {s1.active_contract} + "
             f"卖出 {pair.long_lots}手 {s2.active_contract}"
         )
+        tp_usd = max(0.0, (abs(z) - best["exit_z"]) * roll_std)
+        sl_usd = max(0.0, (best["stop_z"] - abs(z)) * roll_std)
+        spread_tp_sl_cn = (
+            f"止盈线: Z回升至 -{best['exit_z']:.2f} (距今约 +${tp_usd:.0f}/组) | "
+            f"止损线: Z跌破 -{best['stop_z']:.2f} (约 -${sl_usd:.0f}/组) 或满{best['max_hold_days']}天"
+        )
     elif pos == -1:
         sig = "FLATTENER"
+        badge_class = "FLATTENER"
         action_cn = (
             f"做平曲线 (Flattener): 卖出 {pair.short_lots}手 {s1.active_contract} + "
             f"买入 {pair.long_lots}手 {s2.active_contract}"
         )
+        tp_usd = max(0.0, (abs(z) - best["exit_z"]) * roll_std)
+        sl_usd = max(0.0, (best["stop_z"] - abs(z)) * roll_std)
+        spread_tp_sl_cn = (
+            f"止盈线: Z回落至 +{best['exit_z']:.2f} (距今约 +${tp_usd:.0f}/组) | "
+            f"止损线: Z升破 +{best['stop_z']:.2f} (约 -${sl_usd:.0f}/组) 或满{best['max_hold_days']}天"
+        )
     else:
         sig = "FLAT"
-        action_cn = f"空仓观望 (等待 |Z| >= {best['entry_z']:.2f} 触发极值入场)"
+        if just_exited and last_exit:
+            badge_class = "EXIT_ALERT"
+            action_cn = (
+                f"🚨 平仓离场 ({last_exit['exit_type_cn']}): 请平掉原"
+                f"{'做陡' if prev_pos == 1 else '做平'}双腿头寸"
+            )
+        else:
+            badge_class = "FLAT"
+            action_cn = f"空仓观望 (等待 |Z| >= {best['entry_z']:.2f} 触发极值入场)"
+        spread_tp_sl_cn = (
+            f"入场阈值: |Z|>={best['entry_z']:.2f} | 止盈: |Z|<={best['exit_z']:.2f} | "
+            f"止损: |Z|>={best['stop_z']:.2f} (1σ价差≈${roll_std:.0f}/组)"
+        )
+
+    if pos != 0 and last_entry:
+        lifecycle_cn = (
+            f"首次触发: {last_entry['time_bjt']} (入场Z={last_entry.get('entry_z', z):+.2f}, "
+            f"已持仓 {last_entry.get('held_days', 0)}/{best['max_hold_days']} 天)"
+        )
+        if abs(z) >= 1.8:
+            catchup_advice_cn = "✅ 价差仍处极值区(|Z|>=1.8)，早起/次日未建仓者仍可双腿同步入场"
+        elif abs(z) >= 1.0:
+            catchup_advice_cn = "⚠️ 价差已部分收敛，新仓不追，已持仓者继续拿至 |Z|<=0.25 止盈"
+        else:
+            catchup_advice_cn = "⛔ 已接近回归目标，严禁追单（原仓等待平仓信号）"
+    else:
+        lifecycle_cn = (
+            f"最近平仓: {last_exit['time_bjt']} | {last_exit['exit_type_cn']} ({last_exit['net_usd']:+.1f} USD)"
+            if last_exit
+            else "近期暂无已完结交易"
+        )
+        catchup_advice_cn = (
+            f"🚨 刚刚触发平仓: {last_exit['reason_cn']}"
+            if (just_exited and last_exit)
+            else f"当前空仓待命，等待 |Z| >= {best['entry_z']:.2f} 触发"
+        )
 
     return {
         "pair_id": pair.pair_id,
         "pair_label": pair.label_cn,
         "date": str(df.index[-1])[:10],
         "signal": sig,
+        "badge_class": badge_class,
+        "just_exited": just_exited,
         "position": pos,
         "prev_position": prev_pos,
         "action_cn": action_cn,
@@ -541,4 +679,10 @@ def extract_live_curve_signal(curve_selection: Dict[str, object]) -> Dict[str, o
         "expected_reversion_days": med_days,
         "event_study_win_t5_pct": win_t5,
         "ou_half_life_days": best["event_study"]["ou_half_life"],
+        "spread_tp_sl_cn": spread_tp_sl_cn,
+        "lifecycle_cn": lifecycle_cn,
+        "catchup_advice_cn": catchup_advice_cn,
+        "last_exit_reason": last_exit["reason_cn"] if last_exit else "",
+        "recent_entries": list(best.get("entry_events", [])[-5:][::-1]),
+        "recent_exits": list(best.get("exit_events", [])[-5:][::-1]),
     }

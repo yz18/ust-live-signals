@@ -232,9 +232,18 @@ def backtest_macro_strategy(
     pnl_gross = np.zeros(n, dtype=float)
     costs = np.zeros(n, dtype=float)
     trade_log: List[Dict[str, object]] = []
+    entry_events: List[Dict[str, object]] = []
+    exit_events: List[Dict[str, object]] = []
+
+    raw_closes = df["raw_close"].values
+    tp_z_vals = df["tp_z"].values
+    real_z_vals = df["real_z"].values
+    flow_vals = df["inst_calendar_flow"].values
 
     pos = 0
     entry_idx = -1
+    entry_score_val = 0.0
+    entry_date_str = ""
     stop_px = np.nan
     half_rt = 0.5 * spec.round_trip_cost_usd * lots
 
@@ -247,13 +256,35 @@ def backtest_macro_strategy(
         a = max(atrs[t], spec.tick_size * 4)
         held = t - entry_idx if pos != 0 else 0
         new_pos = pos
+        exit_type_cn = ""
+        exit_reason_cn = ""
 
         if pos == 1:
-            if c <= stop_px or s <= cfg.exit_thresh or held >= cfg.max_hold_days:
+            if c <= stop_px:
                 new_pos = 0
+                exit_type_cn = "日线ATR止损"
+                exit_reason_cn = f"价格跌破 {cfg.stop_atr_mult:.1f}xATR 保护止损线"
+            elif s <= cfg.exit_thresh:
+                new_pos = 0
+                exit_type_cn = "因子回归平仓"
+                exit_reason_cn = f"基本面得分从 {entry_score_val:+.2f} 回落至 {s:+.2f} (目标 <= {cfg.exit_thresh:+.2f})"
+            elif held >= cfg.max_hold_days:
+                new_pos = 0
+                exit_type_cn = "时间到期平仓"
+                exit_reason_cn = f"持仓满 {cfg.max_hold_days} 个交易日时间止损离场 (得分={s:+.2f})"
         elif pos == -1:
-            if c >= stop_px or s >= -cfg.exit_thresh or held >= cfg.max_hold_days:
+            if c >= stop_px:
                 new_pos = 0
+                exit_type_cn = "日线ATR止损"
+                exit_reason_cn = f"价格升破 {cfg.stop_atr_mult:.1f}xATR 保护止损线"
+            elif s >= -cfg.exit_thresh:
+                new_pos = 0
+                exit_type_cn = "因子回归平仓"
+                exit_reason_cn = f"基本面得分从 {entry_score_val:+.2f} 回升至 {s:+.2f} (目标 >= {-cfg.exit_thresh:+.2f})"
+            elif held >= cfg.max_hold_days:
+                new_pos = 0
+                exit_type_cn = "时间到期平仓"
+                exit_reason_cn = f"持仓满 {cfg.max_hold_days} 个交易日时间止损离场 (得分={s:+.2f})"
 
         if new_pos == 0 and pos == 0:
             if s >= cfg.entry_thresh:
@@ -263,25 +294,70 @@ def backtest_macro_strategy(
 
         if new_pos != pos:
             costs[t] = abs(new_pos - pos) * half_rt
+            date_str = str(df.index[t])[:10]
+            px_desc = format_price_dual(float(raw_closes[t]), cfg.symbol)
             if pos != 0:
+                net_trade_usd = round(float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots), 2)
                 trade_log.append(
                     {
-                        "entry_date": str(df.index[entry_idx])[:10],
-                        "exit_date": str(df.index[t])[:10],
+                        "entry_date": entry_date_str,
+                        "exit_date": date_str,
                         "side": "LONG" if pos == 1 else "SHORT",
                         "hold_days": held,
-                        "net_usd": round(float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots), 2),
+                        "net_usd": net_trade_usd,
                     }
                 )
+                exit_events.append(
+                    {
+                        "strategy_key": "s3",
+                        "strategy_label": f"策略三(基本面 {spec.active_contract})",
+                        "target": spec.active_contract,
+                        "time_bjt": f"{date_str} (美盘收盘)",
+                        "sort_ts": f"{date_str} 06:00",
+                        "entry_time_bjt": entry_date_str,
+                        "direction_cn": "平多离场" if pos == 1 else "平空离场",
+                        "price_desc": px_desc,
+                        "hold_desc": f"{held} 交易日",
+                        "net_usd": net_trade_usd,
+                        "exit_type_cn": exit_type_cn or "信号平仓",
+                        "reason_cn": exit_reason_cn or "触发基本面离场条件",
+                    }
+                )
+                if entry_events:
+                    entry_events[-1]["status_cn"] = "已平仓完结"
             if new_pos != 0:
                 entry_idx = t
+                entry_score_val = float(s)
+                entry_date_str = date_str
                 stop_px = c - cfg.stop_atr_mult * a if new_pos == 1 else c + cfg.stop_atr_mult * a
+                entry_reason = (
+                    f"基本面综合得分 {s:+.2f} (阈值 ±{cfg.entry_thresh:.2f}): "
+                    f"期限溢价Z={tp_z_vals[t]:+.2f}, 实际利率Z={real_z_vals[t]:+.2f}, 日历流={flow_vals[t]:+.2f}"
+                )
+                entry_events.append(
+                    {
+                        "strategy_key": "s3",
+                        "strategy_label": f"策略三(基本面 {spec.active_contract})",
+                        "target": spec.active_contract,
+                        "time_bjt": f"{date_str} (美盘收盘)",
+                        "sort_ts": f"{date_str} 06:00",
+                        "direction_cn": "建仓做多" if new_pos == 1 else "建仓做空",
+                        "price_desc": px_desc,
+                        "reason_cn": entry_reason,
+                        "status_cn": "当前持仓中",
+                        "held_days": 0,
+                        "entry_score": round(entry_score_val, 2),
+                    }
+                )
             else:
                 stop_px = np.nan
 
         pos = new_pos
         pos_arr[t] = pos
         stop_arr[t] = stop_px
+
+    if pos != 0 and entry_events:
+        entry_events[-1]["held_days"] = (n - 1) - entry_idx
 
     df = df.copy()
     df["signal_score"] = sig_vals
@@ -328,6 +404,8 @@ def backtest_macro_strategy(
         "df": df,
         "audit": audit,
         "trades": trade_log,
+        "entry_events": entry_events,
+        "exit_events": exit_events,
         "metrics_all": _metrics(df, trade_log),
         "metrics_is": _metrics(df_is, tr_is) if len(df_is) > 30 else {},
         "metrics_oos": _metrics(df_oos, tr_oos) if len(df_oos) > 30 else {},
@@ -361,7 +439,9 @@ def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str,
     spec = bt_result["spec"]
     df: pd.DataFrame = bt_result["df"]
     last = df.iloc[-1]
+    prev = df.iloc[-2]
     pos = int(last["position"])
+    prev_pos = int(prev["position"])
     raw_px = float(last["raw_close"])
     atr = float(last["atr_1d"])
     offset = raw_px - float(last["adj_close"])
@@ -374,6 +454,10 @@ def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str,
     news_score = float(news_info.get("aggregate_score", 0.0))
     quant_score = float(last["signal_score"])
 
+    just_exited = (prev_pos != 0 and pos == 0)
+    last_exit = bt_result.get("exit_events", [])[-1] if bt_result.get("exit_events") else None
+    last_entry = bt_result.get("entry_events", [])[-1] if bt_result.get("entry_events") else None
+
     conflict_note = ""
     if pos == 1 and news_score <= -0.25:
         conflict_note = " (注意: 实时新闻偏鹰派，建议半仓或等数据落地)"
@@ -382,13 +466,43 @@ def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str,
 
     if pos == 1:
         sig = "LONG"
+        badge_class = "LONG"
         action_cn = f"做多 {spec.active_contract} (基本面偏多){conflict_note}"
     elif pos == -1:
         sig = "SHORT"
+        badge_class = "SHORT"
         action_cn = f"做空 {spec.active_contract} (基本面偏空){conflict_note}"
     else:
         sig = "FLAT"
-        action_cn = f"空仓观望 (基本面得分 {quant_score:+.2f}，未达阈值 ±{cfg.entry_thresh:.2f})"
+        if just_exited and last_exit:
+            badge_class = "EXIT_ALERT"
+            action_cn = f"🚨 平仓离场 ({last_exit['exit_type_cn']}): 请平掉 {spec.active_contract} 原{'多' if prev_pos == 1 else '空'}单"
+        else:
+            badge_class = "FLAT"
+            action_cn = f"空仓观望 (基本面得分 {quant_score:+.2f}，未达阈值 ±{cfg.entry_thresh:.2f})"
+
+    if pos != 0 and last_entry:
+        lifecycle_cn = (
+            f"首次触发: {last_entry['time_bjt']} (入场得分 {last_entry.get('entry_score', quant_score):+.2f}, "
+            f"已持仓 {last_entry.get('held_days', 0)}/{cfg.max_hold_days} 天)"
+        )
+        if abs(quant_score) >= 1.1:
+            catchup_advice_cn = "✅ 基本面偏离仍显著，日内未建仓者可正常入场"
+        elif abs(quant_score) >= 0.5:
+            catchup_advice_cn = "⚠️ 因子得分已部分回归，新仓不追（原仓继续持有）"
+        else:
+            catchup_advice_cn = "⛔ 因子已接近回归终点，严禁追单（原仓等待平仓）"
+    else:
+        lifecycle_cn = (
+            f"最近平仓: {last_exit['time_bjt']} | {last_exit['exit_type_cn']} ({last_exit['net_usd']:+.1f} USD)"
+            if last_exit
+            else "近期暂无已完结交易"
+        )
+        catchup_advice_cn = (
+            f"🚨 刚刚触发平仓: {last_exit['reason_cn']}"
+            if (just_exited and last_exit)
+            else f"当前空仓待命，等待综合得分突破 ±{cfg.entry_thresh:.2f}"
+        )
 
     return {
         "strategy_name": cfg.name,
@@ -396,6 +510,8 @@ def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str,
         "symbol": cfg.symbol,
         "date": str(df.index[-1])[:10],
         "signal": sig,
+        "badge_class": badge_class,
+        "just_exited": just_exited,
         "position": pos,
         "action_cn": action_cn,
         "price": round(raw_px, 4),
@@ -404,6 +520,11 @@ def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str,
         "macro_score": round(quant_score, 3),
         "fv_yield_10y_pred": round(float(last["fv_yield_pred"]), 3),
         "actual_yield_10y": round(float(last["actual_yield"]), 3),
+        "lifecycle_cn": lifecycle_cn,
+        "catchup_advice_cn": catchup_advice_cn,
+        "last_exit_reason": last_exit["reason_cn"] if last_exit else "",
+        "recent_entries": list(bt_result.get("entry_events", [])[-5:][::-1]),
+        "recent_exits": list(bt_result.get("exit_events", [])[-5:][::-1]),
         "factor_breakdown": {
             "term_premium_z": round(float(last["tp_z"]), 2),
             "real_yield_z": round(float(last["real_z"]), 2),

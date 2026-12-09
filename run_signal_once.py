@@ -103,6 +103,21 @@ def generate_live_report(use_cache: bool = False) -> Dict[str, object]:
         "spread_10s30s_bps": round(float(last_y.get("spread_10s30s_bps", float("nan"))), 1),
     }
 
+    all_entries = sorted(
+        list(s1_sig.get("recent_entries", []))
+        + list(s2_sig.get("recent_entries", []))
+        + list(s3_sig.get("recent_entries", [])),
+        key=lambda x: str(x.get("sort_ts", "")),
+        reverse=True,
+    )[:5]
+    all_exits = sorted(
+        list(s1_sig.get("recent_exits", []))
+        + list(s2_sig.get("recent_exits", []))
+        + list(s3_sig.get("recent_exits", [])),
+        key=lambda x: str(x.get("sort_ts", "")),
+        reverse=True,
+    )[:5]
+
     report = {
         "generated_at_bjt": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S"),
         "active_contract_note": "Z26已过交割通知日(Nov 27)，实盘请统一交易2027年3月合约(H27): ZTH27 / ZFH27 / ZNH27 / ZBH27",
@@ -110,6 +125,12 @@ def generate_live_report(use_cache: bool = False) -> Dict[str, object]:
         "strategy_1": s1_sig,
         "strategy_2": s2_sig,
         "strategy_3": s3_sig,
+        "trade_history": {
+            "all": {"entries": all_entries, "exits": all_exits},
+            "s1": {"entries": s1_sig.get("recent_entries", []), "exits": s1_sig.get("recent_exits", [])},
+            "s2": {"entries": s2_sig.get("recent_entries", []), "exits": s2_sig.get("recent_exits", [])},
+            "s3": {"entries": s3_sig.get("recent_entries", []), "exits": s3_sig.get("recent_exits", [])},
+        },
         "news": news_info,
     }
     (REPORTS_DIR / "latest_signals.json").write_text(

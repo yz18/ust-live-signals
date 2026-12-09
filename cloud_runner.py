@@ -73,9 +73,21 @@ def _render_static_html() -> str:
   .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; font-weight: 700; font-size: 14px; margin-bottom: 10px; }
   .LONG, .STEEPENER { background: #14532d; color: #86efac; border: 1px solid #22c55e; }
   .SHORT, .FLATTENER { background: #7f1d1d; color: #fca5a5; border: 1px solid #ef4444; }
+  .EXIT_ALERT { background: #78350f; color: #fde047; border: 1px solid #f59e0b; }
   .FLAT { background: #334155; color: #cbd5e1; border: 1px solid #64748b; }
   .kv { font-size: 13px; line-height: 1.7; color: #cbd5e1; word-break: break-word; }
   .kv strong { color: #f8fafc; }
+  .advice-box { margin-top: 8px; padding: 7px 10px; border-radius: 7px; background: #0f172a; border: 1px solid #334155; font-size: 12.5px; line-height: 1.55; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .tab-btn { background: #0f172a; color: #cbd5e1; border: 1px solid #334155; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 12.5px; }
+  .tab-btn.active { background: #2563eb; color: #fff; border-color: #2563eb; font-weight: 600; }
+  .hist-item { border-bottom: 1px solid #334155; padding: 9px 0; font-size: 12.5px; line-height: 1.6; }
+  .hist-item:last-child { border-bottom: none; }
+  .status-open { background: #14532d; color: #86efac; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+  .status-closed { background: #334155; color: #94a3b8; padding: 1px 6px; border-radius: 4px; font-size: 11px; }
+  .exit-tag { background: #78350f; color: #fde047; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+  .pnl-pos { color: #4ade80; font-weight: 700; }
+  .pnl-neg { color: #f87171; font-weight: 700; }
   .news-item { border-bottom: 1px solid #334155; padding: 8px 0; font-size: 13px; line-height: 1.5; }
   .news-item:last-child { border-bottom: none; }
   .tag-pos { color: #4ade80; font-weight: 700; }
@@ -103,6 +115,28 @@ def _render_static_html() -> str:
 
   <div class="grid3" id="cards"></div>
 
+  <div class="card" style="margin-bottom: 16px;">
+    <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
+      <h3 style="margin:0;">最近 5 次建仓 &amp; 最近 5 次平仓历史回溯（含触发原因与扣费净盈亏）</h3>
+      <div class="tabs" style="margin:0;" id="histTabs">
+        <button class="tab-btn active" onclick="setHistFilter('all', this)">全部三策略汇总</button>
+        <button class="tab-btn" onclick="setHistFilter('s1', this)">策略一 (1H技术)</button>
+        <button class="tab-btn" onclick="setHistFilter('s2', this)">策略二 (曲线中性)</button>
+        <button class="tab-btn" onclick="setHistFilter('s3', this)">策略三 (基本面)</button>
+      </div>
+    </div>
+    <div class="grid2" style="margin-bottom:0;">
+      <div style="background:#0f172a; border:1px solid #334155; border-radius:10px; padding:12px;">
+        <div style="font-weight:700; color:#86efac; margin-bottom:6px; font-size:13.5px;">🟢 最近 5 次建仓信号（含触发原因）</div>
+        <div id="entryHistoryPanel" class="kv">加载中...</div>
+      </div>
+      <div style="background:#0f172a; border:1px solid #334155; border-radius:10px; padding:12px;">
+        <div style="font-weight:700; color:#fde047; margin-bottom:6px; font-size:13.5px;">🟠 最近 5 次平仓信号（含离场原因与净盈亏）</div>
+        <div id="exitHistoryPanel" class="kv">加载中...</div>
+      </div>
+    </div>
+  </div>
+
   <div class="grid2">
     <div class="card">
       <h3>宏观因子拆解与近期高危事件日历 (BJT)</h3>
@@ -128,7 +162,47 @@ def _render_static_html() -> str:
 </div>
 
 <script>
+let currentHistFilter = "all";
+let latestPayload = null;
+
+function setHistFilter(key, btn) {
+  currentHistFilter = key;
+  document.querySelectorAll("#histTabs .tab-btn").forEach(b => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  if (latestPayload) renderTradeHistory(latestPayload);
+}
+
+function renderTradeHistory(d) {
+  const th = (d.trade_history && d.trade_history[currentHistFilter]) || { entries: [], exits: [] };
+  const entries = th.entries || [];
+  const exits = th.exits || [];
+
+  document.getElementById("entryHistoryPanel").innerHTML = entries.length === 0
+    ? "<div style='color:#94a3b8'>暂无建仓记录</div>"
+    : entries.map(e => {
+        const stCls = (e.status_cn || "").includes("持仓中") ? "status-open" : "status-closed";
+        return `<div class="hist-item">
+          <div><strong>${e.time_bjt}</strong> · <span style="color:#93c5fd">${e.strategy_label}</span> · <span class="${stCls}">${e.status_cn || ""}</span></div>
+          <div><strong>${e.direction_cn}</strong> (${e.target}) @ ${e.price_desc}</div>
+          <div style="color:#94a3b8">触发原因: ${e.reason_cn}</div>
+        </div>`;
+      }).join("");
+
+  document.getElementById("exitHistoryPanel").innerHTML = exits.length === 0
+    ? "<div style='color:#94a3b8'>暂无平仓记录</div>"
+    : exits.map(x => {
+        const pnlCls = x.net_usd >= 0 ? "pnl-pos" : "pnl-neg";
+        const pnlStr = `${x.net_usd >= 0 ? "+" : ""}$${x.net_usd.toFixed(2)}`;
+        return `<div class="hist-item">
+          <div><strong>${x.time_bjt}</strong> · <span style="color:#93c5fd">${x.strategy_label}</span> · <span class="exit-tag">${x.exit_type_cn}</span> · <span class="${pnlCls}">${pnlStr}</span></div>
+          <div><strong>${x.direction_cn}</strong> (${x.target}) @ ${x.price_desc} | 持仓 ${x.hold_desc} (原建仓 ${x.entry_time_bjt})</div>
+          <div style="color:#94a3b8">离场原因: ${x.reason_cn}</div>
+        </div>`;
+      }).join("");
+}
+
 function render(d) {
+  latestPayload = d;
   const ys = d.yield_snapshot || {};
   document.getElementById("metaLine").innerText =
     `云端更新: ${d.generated_at_bjt} BJT | 2Y=${ys.nom_2y}% 5Y=${ys.nom_5y}% 10Y=${ys.nom_10y}% (实际${ys.real_10y}%) 30Y=${ys.nom_30y}% | ${d.active_contract_note}`;
@@ -137,37 +211,49 @@ function render(d) {
   document.getElementById("cards").innerHTML = `
     <div class="card">
       <h3>策略一: 1H量化技术 (${s1.contract})</h3>
-      <div class="badge ${s1.signal}">${s1.action_cn}</div>
+      <div class="badge ${s1.badge_class || s1.signal}">${s1.action_cn}</div>
       <div class="kv">
         <div><strong>最新K线(BJT):</strong> ${s1.bar_time_bjt}</div>
         <div><strong>最新价格:</strong> ${s1.price_dual}</div>
-        <div><strong>ATR跟踪止损:</strong> ${s1.stop_loss_dual}</div>
-        <div><strong>参考止盈:</strong> ${s1.take_profit_dual}</div>
+        <div><strong>保护止损:</strong> ${s1.stop_loss_dual} | <strong>目标均线:</strong> ${s1.take_profit_dual}</div>
         <div><strong>逻辑:</strong> ${s1.reason_cn}</div>
+      </div>
+      <div class="advice-box">
+        <div><strong>周期跟踪:</strong> ${s1.lifecycle_cn || ""}</div>
+        <div><strong>醒来/错过评估:</strong> ${s1.catchup_advice_cn || ""}</div>
       </div>
     </div>
     <div class="card">
       <h3>策略二: 曲线中性 (${s2.pair_label})</h3>
-      <div class="badge ${s2.signal}">${s2.action_cn}</div>
+      <div class="badge ${s2.badge_class || s2.signal}">${s2.action_cn}</div>
       <div class="kv">
         <div><strong>当前价差 Z-Score:</strong> ${s2.zscore > 0 ? "+" : ""}${s2.zscore} (入场阈值 ±${s2.entry_z})</div>
         <div><strong>Leg 1 (${s2.leg1_contract} x${s2.leg1_lots}):</strong> ${s2.leg1_price_dual}</div>
         <div><strong>Leg 2 (${s2.leg2_contract} x${s2.leg2_lots}):</strong> ${s2.leg2_price_dual}</div>
-        <div><strong>事件研究预期回归:</strong> 中位数 ${s2.expected_reversion_days} 天 | T+5胜率 ${s2.event_study_win_t5_pct}%</div>
-        <div><strong>OU半衰期:</strong> ${s2.ou_half_life_days} 交易日</div>
+        <div><strong>止盈/止损边界:</strong> ${s2.spread_tp_sl_cn || ""}</div>
+        <div><strong>事件研究预期:</strong> 回归中位数 ${s2.expected_reversion_days} 天 | T+5胜率 ${s2.event_study_win_t5_pct}% | OU半衰期 ${s2.ou_half_life_days} 天</div>
+      </div>
+      <div class="advice-box">
+        <div><strong>周期跟踪:</strong> ${s2.lifecycle_cn || ""}</div>
+        <div><strong>醒来/错过评估:</strong> ${s2.catchup_advice_cn || ""}</div>
       </div>
     </div>
     <div class="card">
       <h3>策略三: 基本面+新闻 (${s3.contract})</h3>
-      <div class="badge ${s3.signal}">${s3.action_cn}</div>
+      <div class="badge ${s3.badge_class || s3.signal}">${s3.action_cn}</div>
       <div class="kv">
         <div><strong>模型得分:</strong> ${s3.macro_score > 0 ? "+" : ""}${s3.macro_score} | <strong>新闻情绪:</strong> ${d.news.aggregate_score > 0 ? "+" : ""}${d.news.aggregate_score} (${d.news.regime_cn})</div>
-        <div><strong>最新价格:</strong> ${s3.price_dual}</div>
-        <div><strong>日线ATR止损:</strong> ${s3.stop_loss_dual}</div>
-        <div><strong>10Y收益率 vs 宏观公允:</strong> ${s3.actual_yield_10y}% vs ${s3.fv_yield_10y_pred}%</div>
+        <div><strong>最新价格:</strong> ${s3.price_dual} | <strong>日线ATR止损:</strong> ${s3.stop_loss_dual}</div>
+        <div><strong>10Y收益率 vs 宏观预测:</strong> ${s3.actual_yield_10y}% vs ${s3.fv_yield_10y_pred}%</div>
+      </div>
+      <div class="advice-box">
+        <div><strong>周期跟踪:</strong> ${s3.lifecycle_cn || ""}</div>
+        <div><strong>醒来/错过评估:</strong> ${s3.catchup_advice_cn || ""}</div>
       </div>
     </div>
   `;
+
+  renderTradeHistory(d);
 
   const fb = s3.factor_breakdown || {};
   const evHtml = (d.news.upcoming_events || []).map(ev =>
