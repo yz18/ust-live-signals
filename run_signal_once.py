@@ -23,6 +23,7 @@ BJT = ZoneInfo("Asia/Shanghai")
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
+from src.contracts import get_roll_schedule_info
 from src.data_loader import load_all_market_data
 from src.news_sentiment import fetch_live_macro_news
 from src.notifier import dispatch_notifications
@@ -118,9 +119,11 @@ def generate_live_report(use_cache: bool = False) -> Dict[str, object]:
         reverse=True,
     )[:5]
 
+    roll_info = get_roll_schedule_info()
     report = {
         "generated_at_bjt": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S"),
-        "active_contract_note": "Z26已过交割通知日(Nov 27)，实盘请统一交易2027年3月合约(H27): ZTH27 / ZFH27 / ZNH27 / ZBH27",
+        "active_contract_note": roll_info["roll_banner_cn"],
+        "roll_schedule": roll_info,
         "yield_snapshot": yield_snapshot,
         "strategy_1": s1_sig,
         "strategy_2": s2_sig,

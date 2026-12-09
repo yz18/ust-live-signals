@@ -122,6 +122,9 @@ def format_signal_digest(
             exit_notes.append(f"🚨 {name}平仓提醒: {reason}")
     if exit_notes:
         lines.extend(exit_notes)
+    roll_sched = report.get("roll_schedule") or {}
+    if isinstance(roll_sched, dict) and roll_sched.get("in_roll_window"):
+        lines.append(f"🔄 {roll_sched.get('roll_banner_cn', '')}")
     if dashboard_url:
         lines.append(f"📊 实时云端看板: {dashboard_url}")
     return "\n".join(lines)

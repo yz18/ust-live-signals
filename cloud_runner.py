@@ -256,10 +256,14 @@ function render(d) {
   renderTradeHistory(d);
 
   const fb = s3.factor_breakdown || {};
+  const rs = d.roll_schedule || {};
+  const rollText = rs.roll_banner_cn || d.active_contract_note || "";
   const evHtml = (d.news.upcoming_events || []).map(ev =>
     `<div>• <strong>[${ev.impact}] ${ev.date} ${ev.time_bjt}</strong>: ${ev.event}</div>`
   ).join("");
   document.getElementById("macroPanel").innerHTML = `
+    <div><strong>主力换月日程:</strong> ${rollText}</div>
+    <hr style="border-color:#334155">
     <div><strong>期限溢价偏离(10Y vs 2Y锚):</strong> ${fb.term_premium_z} | <strong>TIPS实际利率估值(Real Z):</strong> ${fb.real_yield_z}</div>
     <div><strong>跨资产5日残差(Ridge):</strong> ${fb.cross_asset_resid_z} | <strong>机构月末/拍卖日历流:</strong> ${fb.inst_calendar_flow}</div>
     <hr style="border-color:#334155">

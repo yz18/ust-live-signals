@@ -27,7 +27,7 @@ import pandas as pd
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
 
-from src.contracts import format_price_dual, get_spec
+from src.contracts import format_price_dual, get_active_contract, get_spec
 
 
 @dataclass
@@ -88,7 +88,12 @@ def build_macro_feature_matrix(
     target_symbol: str = "ZN",
 ) -> Tuple[pd.DataFrame, Dict[str, object]]:
     """Construct aligned, forward-filled-only daily fundamental dataset and audit missing values."""
-    fut = daily_futures[target_symbol][["adj_close", "raw_close", "adj_high", "adj_low", "clean_diff"]].copy()
+    fut_src = daily_futures[target_symbol].copy()
+    if "contract" not in fut_src.columns:
+        fut_src["contract"] = [get_active_contract(target_symbol, ts) for ts in fut_src.index]
+    if "is_contract_roll" not in fut_src.columns:
+        fut_src["is_contract_roll"] = False
+    fut = fut_src[["adj_close", "raw_close", "adj_high", "adj_low", "clean_diff", "contract", "is_contract_roll"]].copy()
     idx = fut.index
 
     raw_series = {
@@ -236,6 +241,8 @@ def backtest_macro_strategy(
     exit_events: List[Dict[str, object]] = []
 
     raw_closes = df["raw_close"].values
+    contracts = df["contract"].values
+    is_rolls = df["is_contract_roll"].values
     tp_z_vals = df["tp_z"].values
     real_z_vals = df["real_z"].values
     flow_vals = df["inst_calendar_flow"].values
@@ -244,8 +251,12 @@ def backtest_macro_strategy(
     entry_idx = -1
     entry_score_val = 0.0
     entry_date_str = ""
+    entry_contract = ""
+    roll_cost_accum = 0.0
+    roll_notes: List[str] = []
     stop_px = np.nan
     half_rt = 0.5 * spec.round_trip_cost_usd * lots
+    roll_fee_unit = round(0.55 * spec.round_trip_cost_usd * lots, 2)
 
     for t in range(1, n):
         if pos != 0:
@@ -292,16 +303,40 @@ def backtest_macro_strategy(
             elif s <= -cfg.entry_thresh:
                 new_pos = -1
 
+        if pos != 0 and new_pos == pos and bool(is_rolls[t]):
+            prev_c = str(contracts[t - 1])
+            curr_c = str(contracts[t])
+            roll_dt = str(df.index[t])[:10]
+            costs[t] += roll_fee_unit
+            roll_cost_accum += roll_fee_unit
+            roll_notes.append(f"{roll_dt} 移仓换月 {prev_c}→{curr_c} (扣展期费${roll_fee_unit:.1f})")
+            if entry_events:
+                entry_events[-1]["target"] = f"{entry_contract}→{curr_c} (已换月)"
+
         if new_pos != pos:
-            costs[t] = abs(new_pos - pos) * half_rt
+            costs[t] += abs(new_pos - pos) * half_rt
             date_str = str(df.index[t])[:10]
-            px_desc = format_price_dual(float(raw_closes[t]), cfg.symbol)
+            c_t = str(contracts[t])
+            px_desc = f"{c_t} {format_price_dual(float(raw_closes[t]), cfg.symbol)}"
             if pos != 0:
-                net_trade_usd = round(float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots), 2)
+                net_trade_usd = round(
+                    float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots - roll_cost_accum), 2
+                )
+                target_str = (
+                    c_t
+                    if (c_t == entry_contract or not entry_contract)
+                    else f"{entry_contract}→{c_t} (含换月)"
+                )
+                full_exit_reason = (exit_reason_cn or "触发基本面离场条件") + (
+                    f" | {'; '.join(roll_notes)}" if roll_notes else ""
+                )
                 trade_log.append(
                     {
                         "entry_date": entry_date_str,
                         "exit_date": date_str,
+                        "entry_contract": entry_contract,
+                        "exit_contract": c_t,
+                        "rolls": len(roll_notes),
                         "side": "LONG" if pos == 1 else "SHORT",
                         "hold_days": held,
                         "net_usd": net_trade_usd,
@@ -310,8 +345,8 @@ def backtest_macro_strategy(
                 exit_events.append(
                     {
                         "strategy_key": "s3",
-                        "strategy_label": f"策略三(基本面 {spec.active_contract})",
-                        "target": spec.active_contract,
+                        "strategy_label": f"策略三(基本面 {c_t})",
+                        "target": target_str,
                         "time_bjt": f"{date_str} (美盘收盘)",
                         "sort_ts": f"{date_str} 06:00",
                         "entry_time_bjt": entry_date_str,
@@ -320,7 +355,7 @@ def backtest_macro_strategy(
                         "hold_desc": f"{held} 交易日",
                         "net_usd": net_trade_usd,
                         "exit_type_cn": exit_type_cn or "信号平仓",
-                        "reason_cn": exit_reason_cn or "触发基本面离场条件",
+                        "reason_cn": full_exit_reason,
                     }
                 )
                 if entry_events:
@@ -329,6 +364,9 @@ def backtest_macro_strategy(
                 entry_idx = t
                 entry_score_val = float(s)
                 entry_date_str = date_str
+                entry_contract = c_t
+                roll_cost_accum = 0.0
+                roll_notes = []
                 stop_px = c - cfg.stop_atr_mult * a if new_pos == 1 else c + cfg.stop_atr_mult * a
                 entry_reason = (
                     f"基本面综合得分 {s:+.2f} (阈值 ±{cfg.entry_thresh:.2f}): "
@@ -337,8 +375,8 @@ def backtest_macro_strategy(
                 entry_events.append(
                     {
                         "strategy_key": "s3",
-                        "strategy_label": f"策略三(基本面 {spec.active_contract})",
-                        "target": spec.active_contract,
+                        "strategy_label": f"策略三(基本面 {c_t})",
+                        "target": c_t,
                         "time_bjt": f"{date_str} (美盘收盘)",
                         "sort_ts": f"{date_str} 06:00",
                         "direction_cn": "建仓做多" if new_pos == 1 else "建仓做空",
@@ -350,6 +388,9 @@ def backtest_macro_strategy(
                     }
                 )
             else:
+                entry_contract = ""
+                roll_cost_accum = 0.0
+                roll_notes = []
                 stop_px = np.nan
 
         pos = new_pos

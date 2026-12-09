@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from src.contracts import decimal_to_cbots_32nds, format_price_dual, get_spec
+from src.contracts import decimal_to_cbots_32nds, format_price_dual, get_active_contract, get_spec
 
 
 @dataclass(frozen=True)
@@ -114,13 +114,25 @@ def build_futures_spread_series(
     """
     s1 = get_spec(pair.short_leg)
     s2 = get_spec(pair.long_leg)
-    df1 = daily_futures[pair.short_leg][["adj_close", "raw_close", "clean_diff"]].rename(
-        columns={"adj_close": "px1", "raw_close": "raw1", "clean_diff": "diff1"}
+    df1_src = daily_futures[pair.short_leg].copy()
+    df2_src = daily_futures[pair.long_leg].copy()
+    if "contract" not in df1_src.columns:
+        df1_src["contract"] = [get_active_contract(pair.short_leg, ts) for ts in df1_src.index]
+    if "is_contract_roll" not in df1_src.columns:
+        df1_src["is_contract_roll"] = False
+    if "contract" not in df2_src.columns:
+        df2_src["contract"] = [get_active_contract(pair.long_leg, ts) for ts in df2_src.index]
+    if "is_contract_roll" not in df2_src.columns:
+        df2_src["is_contract_roll"] = False
+
+    df1 = df1_src[["adj_close", "raw_close", "clean_diff", "contract", "is_contract_roll"]].rename(
+        columns={"adj_close": "px1", "raw_close": "raw1", "clean_diff": "diff1", "contract": "c1", "is_contract_roll": "roll1"}
     )
-    df2 = daily_futures[pair.long_leg][["adj_close", "raw_close", "clean_diff"]].rename(
-        columns={"adj_close": "px2", "raw_close": "raw2", "clean_diff": "diff2"}
+    df2 = df2_src[["adj_close", "raw_close", "clean_diff", "contract", "is_contract_roll"]].rename(
+        columns={"adj_close": "px2", "raw_close": "raw2", "clean_diff": "diff2", "contract": "c2", "is_contract_roll": "roll2"}
     )
     merged = df1.join(df2, how="inner").dropna()
+    merged["is_contract_roll"] = merged["roll1"].astype(bool) | merged["roll2"].astype(bool)
 
     # Portfolio value of 1 Steepener unit (+short_lots*leg1 - long_lots*leg2)
     merged["spread_usd"] = (
@@ -337,6 +349,9 @@ def backtest_curve_spread(
     diff_usd = df["steepener_diff_usd"].values
     raw1_vals = df["raw1"].values
     raw2_vals = df["raw2"].values
+    c1_vals = df["c1"].values
+    c2_vals = df["c2"].values
+    is_rolls = df["is_contract_roll"].values
 
     pos_arr = np.zeros(n, dtype=float)  # +1 = Steepener (+short_leg -long_leg), -1 = Flattener
     pnl_gross = np.zeros(n, dtype=float)
@@ -349,6 +364,11 @@ def backtest_curve_spread(
     entry_idx = -1
     entry_z_val = 0.0
     entry_date_str = ""
+    entry_c1 = ""
+    entry_c2 = ""
+    roll_cost_accum = 0.0
+    roll_notes: List[str] = []
+    roll_fee_spread = round(0.55 * rt_cost_total, 2)
 
     for t in range(1, n):
         if pos != 0:
@@ -393,20 +413,44 @@ def backtest_curve_spread(
             elif entry_z <= z < stop_z:
                 new_pos = -1
 
-        if new_pos != pos:
-            costs[t] = abs(new_pos - pos) * half_rt_cost
+        if pos != 0 and new_pos == pos and bool(is_rolls[t]):
             date_str = str(df.index[t])[:10]
-            px_desc = (
-                f"{s1.active_contract} {format_price_dual(float(raw1_vals[t]), pair.short_leg)} / "
-                f"{s2.active_contract} {format_price_dual(float(raw2_vals[t]), pair.long_leg)}"
+            costs[t] += roll_fee_spread
+            roll_cost_accum += roll_fee_spread
+            roll_notes.append(
+                f"{date_str} 双腿展期换月 {c1_vals[t - 1]}/{c2_vals[t - 1]}→{c1_vals[t]}/{c2_vals[t]} (扣展期费${roll_fee_spread:.1f})"
             )
-            target_desc = f"{pair.short_lots} {s1.active_contract} : {pair.long_lots} {s2.active_contract}"
+            if entry_events:
+                entry_events[-1]["target"] = (
+                    f"{pair.short_lots} {entry_c1}→{c1_vals[t]} : {pair.long_lots} {entry_c2}→{c2_vals[t]} (已换月)"
+                )
+
+        if new_pos != pos:
+            costs[t] += abs(new_pos - pos) * half_rt_cost
+            date_str = str(df.index[t])[:10]
+            c1_t, c2_t = str(c1_vals[t]), str(c2_vals[t])
+            px_desc = (
+                f"{c1_t} {format_price_dual(float(raw1_vals[t]), pair.short_leg)} / "
+                f"{c2_t} {format_price_dual(float(raw2_vals[t]), pair.long_leg)}"
+            )
             if pos != 0:
-                net_trade_usd = round(float(pnl_gross[entry_idx + 1 : t + 1].sum() - rt_cost_total), 2)
+                net_trade_usd = round(float(pnl_gross[entry_idx + 1 : t + 1].sum() - rt_cost_total - roll_cost_accum), 2)
+                rolled = bool(entry_c1 and (c1_t != entry_c1 or c2_t != entry_c2))
+                exit_target = (
+                    f"{pair.short_lots} {entry_c1}→{c1_t} : {pair.long_lots} {entry_c2}→{c2_t} (含换月)"
+                    if rolled
+                    else f"{pair.short_lots} {c1_t} : {pair.long_lots} {c2_t}"
+                )
+                full_exit_reason = (exit_reason_cn or "触发曲线离场条件") + (
+                    f" | {'; '.join(roll_notes)}" if roll_notes else ""
+                )
                 trade_log.append(
                     {
                         "entry_date": entry_date_str,
                         "exit_date": date_str,
+                        "entry_contracts": f"{entry_c1}/{entry_c2}",
+                        "exit_contracts": f"{c1_t}/{c2_t}",
+                        "rolls": len(roll_notes),
                         "side": "STEEPENER" if pos == 1 else "FLATTENER",
                         "entry_z": round(float(entry_z_val), 2),
                         "exit_z": round(float(z), 2),
@@ -418,7 +462,7 @@ def backtest_curve_spread(
                     {
                         "strategy_key": "s2",
                         "strategy_label": f"策略二({pair.pair_id})",
-                        "target": target_desc,
+                        "target": exit_target,
                         "time_bjt": f"{date_str} (美盘收盘)",
                         "sort_ts": f"{date_str} 06:00",
                         "entry_time_bjt": entry_date_str,
@@ -427,7 +471,7 @@ def backtest_curve_spread(
                         "hold_desc": f"{held} 交易日",
                         "net_usd": net_trade_usd,
                         "exit_type_cn": exit_type_cn or "信号平仓",
-                        "reason_cn": exit_reason_cn or "触发曲线离场条件",
+                        "reason_cn": full_exit_reason,
                     }
                 )
                 if entry_events:
@@ -436,10 +480,14 @@ def backtest_curve_spread(
                 entry_idx = t
                 entry_z_val = z
                 entry_date_str = date_str
+                entry_c1, entry_c2 = c1_t, c2_t
+                roll_cost_accum = 0.0
+                roll_notes = []
+                entry_target = f"{pair.short_lots} {c1_t} : {pair.long_lots} {c2_t}"
                 side_cn = (
-                    f"建仓做陡 (+{pair.short_lots}{s1.active_contract} / -{pair.long_lots}{s2.active_contract})"
+                    f"建仓做陡 (+{pair.short_lots}{c1_t} / -{pair.long_lots}{c2_t})"
                     if new_pos == 1
-                    else f"建仓做平 (-{pair.short_lots}{s1.active_contract} / +{pair.long_lots}{s2.active_contract})"
+                    else f"建仓做平 (-{pair.short_lots}{c1_t} / +{pair.long_lots}{c2_t})"
                 )
                 entry_reason = (
                     f"20日滚动价差Z={'跌破' if new_pos == 1 else '突破'} {z:+.2f} "
@@ -449,7 +497,7 @@ def backtest_curve_spread(
                     {
                         "strategy_key": "s2",
                         "strategy_label": f"策略二({pair.pair_id})",
-                        "target": target_desc,
+                        "target": entry_target,
                         "time_bjt": f"{date_str} (美盘收盘)",
                         "sort_ts": f"{date_str} 06:00",
                         "direction_cn": side_cn,
@@ -460,6 +508,11 @@ def backtest_curve_spread(
                         "entry_z": round(float(z), 2),
                     }
                 )
+            else:
+                entry_c1 = ""
+                entry_c2 = ""
+                roll_cost_accum = 0.0
+                roll_notes = []
 
         pos = new_pos
         pos_arr[t] = pos

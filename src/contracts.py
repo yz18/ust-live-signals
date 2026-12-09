@@ -1,13 +1,148 @@
-"""CME/CBOT US Treasury Futures Contract Specifications & Pricing Helpers.
+"""CME/CBOT US Treasury Futures Contract Specifications, Roll Calendar & Pricing Helpers.
 
-Note on contract roll timing:
-As of Dec 2026, December 2026 (Z26) contracts have passed First Notice Day (Nov 27, 2026).
-Active front-month contracts for live trading in Dec 2026 - Jan 2027 are March 2027 (H27):
-ZTH27, ZFH27, ZNH27, ZBH27.
+Institutional roll-over rule:
+- CBOT Treasury quarterly contracts cycle through H (Mar), M (Jun), U (Sep), Z (Dec).
+- First Notice Day (FND) is the last US business day of the month preceding the delivery month.
+- Institutional front-month roll-out occurs 2 US business days prior to FND (e.g., Aug 27 for U26->Z26,
+  Nov 25 for Z26->H27, Feb 24 for H27->M27) so live positions never enter the illiquid delivery month.
 """
 
 from dataclasses import dataclass
-from typing import Dict
+from datetime import date, timedelta
+from typing import Dict, List, Tuple
+
+import pandas as pd
+
+QUARTER_MONTHS: Tuple[Tuple[int, str], ...] = ((3, "H"), (6, "M"), (9, "U"), (12, "Z"))
+
+
+def _fourth_thursday_nov(yr: int) -> date:
+    d = date(yr, 11, 1)
+    return d + timedelta(days=((3 - d.weekday()) % 7) + 21)
+
+
+def _is_us_bday(d: date) -> bool:
+    if d.weekday() >= 5:
+        return False
+    if (d.month, d.day) in ((1, 1), (7, 4), (12, 25)):
+        return False
+    if d.month == 11 and d == _fourth_thursday_nov(d.year):
+        return False
+    return True
+
+
+def _prev_us_bday(d: date, n: int = 1) -> date:
+    cur = d
+    step = 0
+    while step < n:
+        cur -= timedelta(days=1)
+        if _is_us_bday(cur):
+            step += 1
+    return cur
+
+
+def _count_us_bdays(d_start: date, d_end: date) -> int:
+    if d_end <= d_start:
+        return 0
+    cur = d_start
+    cnt = 0
+    while cur < d_end:
+        cur += timedelta(days=1)
+        if _is_us_bday(cur):
+            cnt += 1
+    return cnt
+
+
+def cbot_first_notice_date(delivery_year: int, delivery_month: int) -> date:
+    """First Notice Day = last US business day of the month preceding delivery_month."""
+    return _prev_us_bday(date(delivery_year, delivery_month, 1), 1)
+
+
+def cbot_roll_date(delivery_year: int, delivery_month: int) -> date:
+    """Institutional active front-month roll-out date = 2 US business days before FND."""
+    return _prev_us_bday(cbot_first_notice_date(delivery_year, delivery_month), 2)
+
+
+def _to_ny_date(dt_val=None) -> date:
+    if dt_val is None:
+        ts = pd.Timestamp.now(tz="America/New_York")
+        return ts.date()
+    ts = pd.Timestamp(dt_val)
+    if ts.tz is not None:
+        ts = ts.tz_convert("America/New_York")
+    return ts.date()
+
+
+def get_contract_code_for_date(dt_val=None) -> str:
+    """Return active CBOT quarterly contract suffix (e.g. 'U26', 'Z26', 'H27') for a date."""
+    d = _to_ny_date(dt_val)
+    for yr in (d.year, d.year + 1):
+        for m, code in QUARTER_MONTHS:
+            if d < cbot_roll_date(yr, m):
+                return f"{code}{yr % 100:02d}"
+    return f"H{(d.year + 1) % 100:02d}"
+
+
+def get_active_contract(root: str, dt_val=None) -> str:
+    """Return full contract symbol (e.g. 'ZNZ26', 'ZNH27') active on dt_val."""
+    clean_root = root.upper().replace("=F", "")[:2]
+    return f"{clean_root}{get_contract_code_for_date(dt_val)}"
+
+
+def get_recent_cbt_chain(dt_val=None) -> Dict[str, object]:
+    """Return active contract, preceding quarter, next quarter, and exact CBOT roll boundaries."""
+    d = _to_ny_date(dt_val)
+    cycles: List[Tuple[int, int, str, date]] = []
+    for yr in range(d.year - 1, d.year + 2):
+        for m, code in QUARTER_MONTHS:
+            cycles.append((yr, m, f"{code}{yr % 100:02d}", cbot_roll_date(yr, m)))
+
+    idx = next(i for i, item in enumerate(cycles) if d < item[3])
+    curr_yr, curr_m, curr_code, next_roll_out = cycles[idx]
+    _, _, prev_code, curr_roll_in = cycles[idx - 1]
+    _, _, _, prev_roll_in = cycles[idx - 2]
+    _, _, next_code, _ = cycles[idx + 1]
+    next_fnd = cbot_first_notice_date(curr_yr, curr_m)
+    return {
+        "curr_code": curr_code,
+        "curr_roll_in": curr_roll_in,
+        "next_roll_out": next_roll_out,
+        "next_fnd": next_fnd,
+        "next_code": next_code,
+        "prev_code": prev_code,
+        "prev_roll_in": prev_roll_in,
+    }
+
+
+def get_roll_schedule_info(dt_val=None) -> Dict[str, object]:
+    """Return JSON-serializable CBOT roll schedule metadata for dashboards and notifications."""
+    d = _to_ny_date(dt_val)
+    chain = get_recent_cbt_chain(dt_val)
+    bdays_to_next = _count_us_bdays(d, chain["next_roll_out"])
+    in_roll_window = bdays_to_next <= 3
+    active_contracts = {r: get_active_contract(r, dt_val) for r in ("ZT", "ZF", "ZN", "ZB")}
+    if in_roll_window:
+        banner = (
+            f"换月窗口警报: {chain['curr_code']} 距离机构换月日 {chain['next_roll_out'].isoformat()} "
+            f"仅剩 {bdays_to_next} 个交易日，请逐步展期至 {chain['next_code']}（FND {chain['next_fnd'].isoformat()}）"
+        )
+    else:
+        banner = (
+            f"当前主力为 {chain['curr_code']}（{chain['prev_code']}已于 {chain['curr_roll_in'].isoformat()} 完成展期切换）；"
+            f"下次换月日 {chain['next_roll_out'].isoformat()} 切向 {chain['next_code']}（FND {chain['next_fnd'].isoformat()}）"
+        )
+    return {
+        "active_code": chain["curr_code"],
+        "prev_code": chain["prev_code"],
+        "next_code": chain["next_code"],
+        "last_roll_date": chain["curr_roll_in"].isoformat(),
+        "next_roll_date": chain["next_roll_out"].isoformat(),
+        "next_fnd_date": chain["next_fnd"].isoformat(),
+        "bdays_to_next_roll": bdays_to_next,
+        "in_roll_window": in_roll_window,
+        "active_contracts": active_contracts,
+        "roll_banner_cn": banner,
+    }
 
 
 @dataclass(frozen=True)
@@ -29,7 +164,7 @@ TREASURY_SPECS: Dict[str, FuturesSpec] = {
     "ZT": FuturesSpec(
         yahoo_ticker="ZT=F",
         root="ZT",
-        active_contract="ZTH27",
+        active_contract=get_active_contract("ZT"),
         name_cn="2年期美债期货",
         multiplier_usd=2000.0,
         tick_size=1.0 / 256.0,
@@ -42,7 +177,7 @@ TREASURY_SPECS: Dict[str, FuturesSpec] = {
     "ZF": FuturesSpec(
         yahoo_ticker="ZF=F",
         root="ZF",
-        active_contract="ZFH27",
+        active_contract=get_active_contract("ZF"),
         name_cn="5年期美债期货",
         multiplier_usd=1000.0,
         tick_size=1.0 / 128.0,
@@ -55,7 +190,7 @@ TREASURY_SPECS: Dict[str, FuturesSpec] = {
     "ZN": FuturesSpec(
         yahoo_ticker="ZN=F",
         root="ZN",
-        active_contract="ZNH27",
+        active_contract=get_active_contract("ZN"),
         name_cn="10年期美债期货",
         multiplier_usd=1000.0,
         tick_size=1.0 / 64.0,
@@ -68,7 +203,7 @@ TREASURY_SPECS: Dict[str, FuturesSpec] = {
     "ZB": FuturesSpec(
         yahoo_ticker="ZB=F",
         root="ZB",
-        active_contract="ZBH27",
+        active_contract=get_active_contract("ZB"),
         name_cn="30年期美债期货",
         multiplier_usd=1000.0,
         tick_size=1.0 / 32.0,

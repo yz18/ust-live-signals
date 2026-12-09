@@ -57,7 +57,7 @@ jobs:
       - name: Run live strategies, push alerts, and build mobile dashboard
         env:
           TZ: Asia/Shanghai
-          FORCE_PUSH: ${{ ((github.event_name == 'workflow_dispatch' && inputs.force_push) || github.event_name == 'push') && 'true' || 'false' }}
+          FORCE_PUSH: ${{ (github.event_name == 'workflow_dispatch' && inputs.force_push) && 'true' || 'false' }}
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL || secrets.FEISHU_WEBHOOK }}
           WECOM_WEBHOOK_URL: ${{ secrets.WECOM_WEBHOOK_URL }}
           DINGTALK_WEBHOOK_URL: ${{ secrets.DINGTALK_WEBHOOK_URL }}

@@ -15,7 +15,7 @@ from typing import Dict, List, Tuple
 import numpy as np
 import pandas as pd
 
-from src.contracts import decimal_to_cbots_32nds, format_price_dual, get_spec
+from src.contracts import decimal_to_cbots_32nds, format_price_dual, get_active_contract, get_spec
 
 
 @dataclass
@@ -150,6 +150,16 @@ def _compute_indicators(df: pd.DataFrame, cfg: Tech1HConfig) -> pd.DataFrame:
     out["er"] = er
     out["pullback_z"] = pullback_z
     out["clean_diff"] = df["clean_diff"].astype(float)
+    out["contract"] = (
+        df["contract"].values
+        if "contract" in df.columns
+        else [get_active_contract(cfg.symbol, ts) for ts in df.index]
+    )
+    out["is_contract_roll"] = (
+        df["is_contract_roll"].astype(bool).values
+        if "is_contract_roll" in df.columns
+        else np.zeros(len(df), dtype=bool)
+    )
 
     if df.index.tz is not None:
         bjt_hours = df.index.tz_convert("Asia/Shanghai").hour
@@ -194,6 +204,8 @@ def backtest_tech_1h(
     exit_events: List[Dict[str, object]] = []
 
     raw_closes = ind["raw_close"].values
+    contracts = ind["contract"].values
+    is_rolls = ind["is_contract_roll"].values
     has_tz = ind.index.tz is not None
 
     def _fmt_bjt(ts_val) -> str:
@@ -205,9 +217,13 @@ def backtest_tech_1h(
     entry_idx = -1
     entry_z_val = 0.0
     entry_bjt = ""
+    entry_contract = ""
+    roll_cost_accum = 0.0
+    roll_notes: List[str] = []
     extreme_px = 0.0
     stop_px = np.nan
     half_rt_cost = 0.5 * spec.round_trip_cost_usd * lots
+    roll_fee_unit = round(0.55 * spec.round_trip_cost_usd * lots, 2)
 
     for t in range(warmup, n):
         if pos != 0:
@@ -310,17 +326,39 @@ def backtest_tech_1h(
                     elif ema_f[t] < ema_s[t] and pzs[t] >= cfg.param_a:
                         new_pos = -1
 
+        if pos != 0 and new_pos == pos and bool(is_rolls[t]):
+            prev_c = str(contracts[t - 1])
+            curr_c = str(contracts[t])
+            roll_dt = _fmt_bjt(ind.index[t])[:10]
+            costs[t] += roll_fee_unit
+            roll_cost_accum += roll_fee_unit
+            roll_notes.append(f"{roll_dt} 移仓换月 {prev_c}→{curr_c} (扣展期费${roll_fee_unit:.1f})")
+            if entry_events:
+                entry_events[-1]["target"] = f"{entry_contract}→{curr_c} (已换月)"
+
         if new_pos != pos:
-            costs[t] = abs(new_pos - pos) * half_rt_cost
+            costs[t] += abs(new_pos - pos) * half_rt_cost
             if pos != 0:
+                c_exit = str(contracts[t])
                 net_trade_usd = round(
-                    float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots), 2
+                    float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots - roll_cost_accum), 2
                 )
                 exit_bjt = _fmt_bjt(ind.index[t])
+                target_str = (
+                    c_exit
+                    if (c_exit == entry_contract or not entry_contract)
+                    else f"{entry_contract}→{c_exit} (含换月)"
+                )
+                full_exit_reason = (exit_reason_cn or "触发系统离场条件") + (
+                    f" | {'; '.join(roll_notes)}" if roll_notes else ""
+                )
                 trade_log.append(
                     {
                         "entry_time": str(ind.index[entry_idx]),
                         "exit_time": str(ind.index[t]),
+                        "entry_contract": entry_contract,
+                        "exit_contract": c_exit,
+                        "rolls": len(roll_notes),
                         "side": "LONG" if pos == 1 else "SHORT",
                         "hold_hours": t - entry_idx,
                         "net_usd": net_trade_usd,
@@ -329,25 +367,29 @@ def backtest_tech_1h(
                 exit_events.append(
                     {
                         "strategy_key": "s1",
-                        "strategy_label": f"策略一(1H {spec.active_contract})",
-                        "target": spec.active_contract,
+                        "strategy_label": f"策略一(1H {c_exit})",
+                        "target": target_str,
                         "time_bjt": exit_bjt,
                         "sort_ts": exit_bjt,
                         "entry_time_bjt": entry_bjt,
                         "direction_cn": "平多离场" if pos == 1 else "平空离场",
-                        "price_desc": format_price_dual(float(raw_closes[t]), cfg.symbol),
+                        "price_desc": f"{c_exit} {format_price_dual(float(raw_closes[t]), cfg.symbol)}",
                         "hold_desc": f"{t - entry_idx} 小时",
                         "net_usd": net_trade_usd,
                         "exit_type_cn": exit_type_cn or "信号平仓",
-                        "reason_cn": exit_reason_cn or "触发系统离场条件",
+                        "reason_cn": full_exit_reason,
                     }
                 )
                 if entry_events:
                     entry_events[-1]["status_cn"] = "已平仓完结"
             if new_pos != 0:
+                c_entry = str(contracts[t])
                 entry_idx = t
                 entry_z_val = float(bb_z[t])
                 entry_bjt = _fmt_bjt(ind.index[t])
+                entry_contract = c_entry
+                roll_cost_accum = 0.0
+                roll_notes = []
                 extreme_px = c
                 if cfg.mode == "bollinger_meanrev":
                     stop_px = bb_m[t] - cfg.param_b * bb_sd[t] if new_pos == 1 else bb_m[t] + cfg.param_b * bb_sd[t]
@@ -361,18 +403,22 @@ def backtest_tech_1h(
                 entry_events.append(
                     {
                         "strategy_key": "s1",
-                        "strategy_label": f"策略一(1H {spec.active_contract})",
-                        "target": spec.active_contract,
+                        "strategy_label": f"策略一(1H {c_entry})",
+                        "target": c_entry,
                         "time_bjt": entry_bjt,
                         "sort_ts": entry_bjt,
                         "direction_cn": "建仓做多" if new_pos == 1 else "建仓做空",
-                        "price_desc": format_price_dual(float(raw_closes[t]), cfg.symbol),
+                        "price_desc": f"{c_entry} {format_price_dual(float(raw_closes[t]), cfg.symbol)}",
                         "reason_cn": entry_reason,
                         "status_cn": "当前持仓中",
+                        "held_days": 0,
                         "held_bars": 0,
                     }
                 )
             else:
+                entry_contract = ""
+                roll_cost_accum = 0.0
+                roll_notes = []
                 stop_px = np.nan
 
         pos = new_pos

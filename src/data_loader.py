@@ -23,6 +23,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+from src.contracts import get_active_contract, get_recent_cbt_chain
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = BASE_DIR / "data" / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -104,6 +106,26 @@ def fetch_yahoo_chart(
 
     df.to_csv(cache_file)
     return df
+
+
+def fetch_yahoo_chart_optional(
+    ticker: str,
+    interval: str = "1d",
+    range_str: str = "2y",
+    use_cache: bool = True,
+    cache_ttl_sec: int = 900,
+) -> pd.DataFrame:
+    """Fetch individual CBOT contract ticker (.CBT), returning empty DataFrame on failure."""
+    try:
+        return fetch_yahoo_chart(
+            ticker,
+            interval=interval,
+            range_str=range_str,
+            use_cache=use_cache,
+            cache_ttl_sec=cache_ttl_sec,
+        )
+    except Exception:
+        return pd.DataFrame()
 
 
 def fetch_treasury_gov_curves(
@@ -238,68 +260,197 @@ def fetch_treasury_gov_curves(
     return df
 
 
-def build_roll_adjusted_futures(
-    df_fut: pd.DataFrame,
+def _ny_dates(index: pd.Index) -> np.ndarray:
+    if isinstance(index, pd.DatetimeIndex):
+        if index.tz is not None:
+            return index.tz_convert("America/New_York").date
+        return index.date
+    return pd.to_datetime(index).date
+
+
+def splice_and_roll_adjust_futures(
+    root: str,
+    df_cont: pd.DataFrame,
+    df_prev_cbt: Optional[pd.DataFrame] = None,
+    df_curr_cbt: Optional[pd.DataFrame] = None,
+    interval: str = "1d",
     cash_yield: Optional[pd.Series] = None,
     approx_duration: float = 7.0,
 ) -> pd.DataFrame:
-    """Detect quarterly CBOT front-month roll jumps and construct backward Panama-adjusted OHLC.
-
-    Why this is critical:
-    Continuous tickers like ZN=F switch from Z to H (or H to M, M to U, U to Z) around
-    late Feb/May/Aug/Nov & early Mar/Jun/Sep/Dec. When the yield curve is upward/downward
-    sloped or CTD changes, the continuous ticker exhibits an artificial gap of 0.3 to 2.5 points
-    that is NOT tradable profit/loss.
-    We keep the latest live price level exact (adj_close[-1] == raw_close[-1]) and remove
-    detected roll gaps backward in time, strictly without lookahead distortion in returns.
+    """Splice real individual CBOT front-month contracts (.CBT) across institutional roll dates,
+    fall back cleanly to volume-detected `=F` roll adjustment for older history, and construct
+    backward Panama-adjusted OHLC anchored at the latest live front-month price.
     """
-    out = df_fut.copy()
+    chain = get_recent_cbt_chain()
+    prev_roll_in = chain["prev_roll_in"]
+    curr_roll_in = chain["curr_roll_in"]
+
+    parts: List[pd.DataFrame] = []
+    if not df_cont.empty:
+        d_cont = _ny_dates(df_cont.index)
+        has_prev_cbt = df_prev_cbt is not None and not df_prev_cbt.empty
+        has_curr_cbt = df_curr_cbt is not None and not df_curr_cbt.empty
+
+        if has_prev_cbt or has_curr_cbt:
+            mask_hist = d_cont < prev_roll_in
+            if mask_hist.any():
+                p = df_cont.loc[mask_hist].copy()
+                p["_src"] = "cont"
+                parts.append(p)
+
+            if has_prev_cbt:
+                d_prev = _ny_dates(df_prev_cbt.index)
+                p_prev = df_prev_cbt.loc[(d_prev >= prev_roll_in) & (d_prev < curr_roll_in)].copy()
+                if not p_prev.empty:
+                    p_prev["_src"] = "prev_cbt"
+                    parts.append(p_prev)
+                else:
+                    fb = df_cont.loc[(d_cont >= prev_roll_in) & (d_cont < curr_roll_in)].copy()
+                    if not fb.empty:
+                        fb["_src"] = "cont"
+                        parts.append(fb)
+            else:
+                fb = df_cont.loc[(d_cont >= prev_roll_in) & (d_cont < curr_roll_in)].copy()
+                if not fb.empty:
+                    fb["_src"] = "cont"
+                    parts.append(fb)
+
+            if has_curr_cbt:
+                d_curr = _ny_dates(df_curr_cbt.index)
+                p_curr = df_curr_cbt.loc[d_curr >= curr_roll_in].copy()
+                if not p_curr.empty:
+                    p_curr["_src"] = "curr_cbt"
+                    parts.append(p_curr)
+                else:
+                    fb = df_cont.loc[d_cont >= curr_roll_in].copy()
+                    if not fb.empty:
+                        fb["_src"] = "cont"
+                        parts.append(fb)
+            else:
+                fb = df_cont.loc[d_cont >= curr_roll_in].copy()
+                if not fb.empty:
+                    fb["_src"] = "cont"
+                    parts.append(fb)
+        else:
+            p = df_cont.copy()
+            p["_src"] = "cont"
+            parts.append(p)
+
+    out = pd.concat(parts).sort_index() if parts else df_cont.copy()
+    if "_src" not in out.columns:
+        out["_src"] = "cont"
+    out = out[~out.index.duplicated(keep="last")].copy()
+
+    if interval != "1d" and isinstance(out.index, pd.DatetimeIndex) and out.index.tz is not None:
+        out["bjt_time"] = out.index.tz_convert("Asia/Shanghai").strftime("%Y-%m-%d %H:%M")
+
+    contracts = [get_active_contract(root, ts) for ts in out.index]
+    out["contract"] = contracts
+    out["is_contract_roll"] = pd.Series(contracts, index=out.index).ne(
+        pd.Series(contracts, index=out.index).shift(1)
+    ).values
+    if len(out) > 0:
+        out.iloc[0, out.columns.get_loc("is_contract_roll")] = False
+
     close = out["close"].astype(float)
     raw_diff = close.diff().fillna(0.0)
+    n = len(out)
+    roll_jump_vals = np.zeros(n, dtype=float)
+    is_roll_bar = np.zeros(n, dtype=bool)
+    srcs = out["_src"].values
 
-    # Compute local robust scale using strictly causal past bars (shifted by 1)
-    med_abs = raw_diff.abs().rolling(120, min_periods=20).median().shift(1)
-    med_abs = med_abs.fillna(raw_diff.abs().expanding(min_periods=5).median().shift(1)).fillna(0.08)
+    # A) Exact .CBT splice boundaries
+    for t in range(1, n):
+        if srcs[t] != srcs[t - 1] and srcs[t] in ("prev_cbt", "curr_cbt"):
+            target_df = df_prev_cbt if srcs[t] == "prev_cbt" else df_curr_cbt
+            true_move = 0.0
+            if target_df is not None and not target_df.empty:
+                prior = target_df["close"].loc[target_df.index < out.index[t]].dropna()
+                if not prior.empty:
+                    true_move = float(close.iloc[t] - float(prior.iloc[-1]))
+            roll_jump_vals[t] = float(raw_diff.iloc[t]) - true_move
+            is_roll_bar[t] = True
 
-    if isinstance(out.index, pd.DatetimeIndex):
-        months = out.index.month
-        days = out.index.day
-    else:
+    # B) Volume-verified Yahoo `=F` contract switches for earlier history (`_src == "cont"`)
+    if interval == "1d":
+        vol = out["volume"].fillna(0.0).values.astype(float)
+        prev_vol = np.roll(vol, 1)
+        if n > 0:
+            prev_vol[0] = vol[0]
         idx_dt = pd.to_datetime(out.index)
         months = idx_dt.month
         days = idx_dt.day
+        yf_sw = (
+            (srcs == "cont")
+            & np.isin(months, [3, 6, 9, 12])
+            & (days >= 14)
+            & (prev_vol < 250000.0)
+            & (vol > 250000.0)
+            & ((vol / np.maximum(prev_vol, 1.0)) > 5.0)
+        )
+        if cash_yield is not None and not cash_yield.empty:
+            cy_aligned = cash_yield.reindex(out.index).ffill()
+            imp_move = (-cy_aligned.diff().fillna(0.0) * approx_duration).values
+        else:
+            imp_move = np.zeros(n, dtype=float)
+        for t in np.where(yf_sw)[0]:
+            if t > 0:
+                roll_jump_vals[t] = float(raw_diff.iloc[t]) - float(imp_move[t])
+                is_roll_bar[t] = True
+    else:
+        vol_s = out["volume"].fillna(0.0).astype(float)
+        med_v24 = vol_s.rolling(24, min_periods=6).median().shift(1).fillna(vol_s)
+        if isinstance(out.index, pd.DatetimeIndex) and out.index.tz is not None:
+            ny_idx = out.index.tz_convert("America/New_York")
+        else:
+            ny_idx = pd.to_datetime(out.index)
+        yf_sw_1h = (
+            (srcs == "cont")
+            & np.isin(ny_idx.month, [3, 6, 9, 12])
+            & (ny_idx.day >= 14)
+            & (med_v24.values < 3000.0)
+            & (vol_s.values > 15000.0)
+            & (raw_diff.abs().values > 0.12)
+        )
+        for t in np.where(yf_sw_1h)[0]:
+            if t > 0:
+                roll_jump_vals[t] = float(raw_diff.iloc[t])
+                is_roll_bar[t] = True
 
-    in_roll_window = ((np.isin(months, [2, 5, 8, 11])) & (days >= 20)) | (
-        (np.isin(months, [3, 6, 9, 12])) & (days <= 6)
-    )
+    clean_diff = raw_diff.values - roll_jump_vals
+    cum_clean = np.cumsum(clean_diff)
+    adj_close = float(close.iloc[-1]) - (cum_clean[-1] - cum_clean) if n > 0 else close.values
+    offset = adj_close - close.values
 
-    is_roll_jump = in_roll_window & (raw_diff.abs() > np.maximum(4.5 * med_abs, 0.28))
-
-    # Optional cross-check with daily cash yield move if provided (only on daily bars)
-    if cash_yield is not None and not cash_yield.empty:
-        cy_aligned = cash_yield.reindex(out.index).ffill()
-        implied_px_move = -cy_aligned.diff().fillna(0.0) * approx_duration
-        discrepancy = (raw_diff - implied_px_move).abs()
-        is_roll_jump = is_roll_jump & (discrepancy > 0.25)
-
-    roll_jump_vals = np.where(is_roll_jump, raw_diff, 0.0)
-    clean_diff = raw_diff - roll_jump_vals
-
-    # Reconstruct continuous adjusted close anchored at the latest live close
-    cum_clean = clean_diff.cumsum()
-    adj_close = close.iloc[-1] - (cum_clean.iloc[-1] - cum_clean)
-
-    # Shift open/high/low by the same cumulative roll offset at each bar
-    offset = adj_close - close
     out["raw_close"] = close
     out["adj_close"] = adj_close
     out["adj_open"] = out["open"].astype(float) + offset
     out["adj_high"] = out["high"].astype(float) + offset
     out["adj_low"] = out["low"].astype(float) + offset
     out["roll_jump"] = roll_jump_vals
-    out["is_roll_bar"] = is_roll_jump
+    out["is_roll_bar"] = is_roll_bar
     out["clean_diff"] = clean_diff
+    out = out.drop(columns=["_src"])
     return out
+
+
+def build_roll_adjusted_futures(
+    df_fut: pd.DataFrame,
+    cash_yield: Optional[pd.Series] = None,
+    approx_duration: float = 7.0,
+    root: str = "ZN",
+    interval: str = "1d",
+) -> pd.DataFrame:
+    """Backward-compatible wrapper around splice_and_roll_adjust_futures."""
+    return splice_and_roll_adjust_futures(
+        root=root,
+        df_cont=df_fut,
+        df_prev_cbt=None,
+        df_curr_cbt=None,
+        interval=interval,
+        cash_yield=cash_yield,
+        approx_duration=approx_duration,
+    )
 
 
 def audit_missing_values(df: pd.DataFrame, name: str = "dataset") -> Dict[str, object]:
@@ -345,8 +496,15 @@ def load_all_market_data(
 
     daily_raw: Dict[str, pd.DataFrame] = {}
     hourly_raw: Dict[str, pd.DataFrame] = {}
+    chain = get_recent_cbt_chain()
+    prev_code = str(chain["prev_code"])
+    curr_code = str(chain["curr_code"])
+    daily_cbt_prev: Dict[str, pd.DataFrame] = {}
+    daily_cbt_curr: Dict[str, pd.DataFrame] = {}
+    hourly_cbt_prev: Dict[str, pd.DataFrame] = {}
+    hourly_cbt_curr: Dict[str, pd.DataFrame] = {}
 
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=12) as ex:
         f_tgov = ex.submit(
             fetch_treasury_gov_curves,
             years=(2022, 2023, 2024, 2025, 2026),
@@ -375,14 +533,63 @@ def load_all_market_data(
             )
             for k, sym in hourly_tickers.items()
         }
+        f_d_prev = {
+            k: ex.submit(
+                fetch_yahoo_chart_optional,
+                f"{k}{prev_code}.CBT",
+                interval="1d",
+                range_str="2y",
+                use_cache=use_cache,
+                cache_ttl_sec=daily_ttl_sec * 4,
+            )
+            for k in ("ZT", "ZF", "ZN", "ZB")
+        }
+        f_d_curr = {
+            k: ex.submit(
+                fetch_yahoo_chart_optional,
+                f"{k}{curr_code}.CBT",
+                interval="1d",
+                range_str="2y",
+                use_cache=use_cache,
+                cache_ttl_sec=daily_ttl_sec,
+            )
+            for k in ("ZT", "ZF", "ZN", "ZB")
+        }
+        f_h_prev = {
+            k: ex.submit(
+                fetch_yahoo_chart_optional,
+                f"{k}{prev_code}.CBT",
+                interval="1h",
+                range_str="730d",
+                use_cache=use_cache,
+                cache_ttl_sec=daily_ttl_sec * 4,
+            )
+            for k in ("ZT", "ZF", "ZN", "ZB")
+        }
+        f_h_curr = {
+            k: ex.submit(
+                fetch_yahoo_chart_optional,
+                f"{k}{curr_code}.CBT",
+                interval="1h",
+                range_str="730d",
+                use_cache=use_cache,
+                cache_ttl_sec=hourly_ttl_sec,
+            )
+            for k in ("ZT", "ZF", "ZN", "ZB")
+        }
 
         treasury_gov = f_tgov.result()
         for k, fut in f_daily.items():
             daily_raw[k] = fut.result()
         for k, fut in f_hourly.items():
             hourly_raw[k] = fut.result()
+        for k in ("ZT", "ZF", "ZN", "ZB"):
+            daily_cbt_prev[k] = f_d_prev[k].result()
+            daily_cbt_curr[k] = f_d_curr[k].result()
+            hourly_cbt_prev[k] = f_h_prev[k].result()
+            hourly_cbt_curr[k] = f_h_curr[k].result()
 
-    # Apply roll adjustment on daily futures using cash yields as sanity cross-check
+    # Apply real .CBT contract splicing & roll adjustment on daily and hourly futures
     yield_ref = {
         "ZT": treasury_gov["nom_2y"] if "nom_2y" in treasury_gov else None,
         "ZF": treasury_gov["nom_5y"] if "nom_5y" in treasury_gov else daily_raw["FVX"]["close"],
@@ -393,13 +600,27 @@ def load_all_market_data(
 
     daily_futures: Dict[str, pd.DataFrame] = {}
     for k in ["ZT", "ZF", "ZN", "ZB"]:
-        daily_futures[k] = build_roll_adjusted_futures(
-            daily_raw[k], cash_yield=yield_ref[k], approx_duration=dur_ref[k]
+        daily_futures[k] = splice_and_roll_adjust_futures(
+            root=k,
+            df_cont=daily_raw[k],
+            df_prev_cbt=daily_cbt_prev[k],
+            df_curr_cbt=daily_cbt_curr[k],
+            interval="1d",
+            cash_yield=yield_ref[k],
+            approx_duration=dur_ref[k],
         )
 
     hourly_futures: Dict[str, pd.DataFrame] = {}
     for k in hourly_tickers:
-        hourly_futures[k] = build_roll_adjusted_futures(hourly_raw[k], cash_yield=None, approx_duration=dur_ref[k])
+        hourly_futures[k] = splice_and_roll_adjust_futures(
+            root=k,
+            df_cont=hourly_raw[k],
+            df_prev_cbt=hourly_cbt_prev[k],
+            df_curr_cbt=hourly_cbt_curr[k],
+            interval="1h",
+            cash_yield=None,
+            approx_duration=dur_ref[k],
+        )
 
     return {
         "treasury_gov": treasury_gov,
