@@ -1,9 +1,13 @@
 name: Hourly US Treasury Futures Signal
 
 on:
+  push:
+    branches:
+      - main
   schedule:
-    # Runs 24/7 every hour at :11 (UTC -> matches BJT :11; runs even when your PC is off)
-    - cron: '11 * * * *'
+    # Runs 24/7 at :11 (primary) and :38 (fallback/mid-hour refresh) UTC -> matches BJT;
+    # Feishu heartbeat deduplication ensures at most 1 routine broadcast per hour while flips fire immediately.
+    - cron: '11,38 * * * *'
   workflow_dispatch:
     inputs:
       force_push:
@@ -29,7 +33,7 @@ jobs:
       - name: Restore previous signal state from gh-pages (if exists)
         run: |
           mkdir -p prev_site
-          git fetch origin gh-pages --depth=1 || true
+          git fetch origin +refs/heads/gh-pages:refs/remotes/origin/gh-pages --depth=1 || true
           git show origin/gh-pages:last_signal_state.json > prev_site/last_signal_state.json 2>/dev/null || rm -f prev_site/last_signal_state.json
           git show origin/gh-pages:signal_history.csv > prev_site/signal_history.csv 2>/dev/null || rm -f prev_site/signal_history.csv
 
@@ -53,8 +57,8 @@ jobs:
       - name: Run live strategies, push alerts, and build mobile dashboard
         env:
           TZ: Asia/Shanghai
-          FORCE_PUSH: ${{ (github.event_name == 'workflow_dispatch' && inputs.force_push) && 'true' || 'false' }}
-          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FORCE_PUSH: ${{ ((github.event_name == 'workflow_dispatch' && inputs.force_push) || github.event_name == 'push') && 'true' || 'false' }}
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL || secrets.FEISHU_WEBHOOK }}
           WECOM_WEBHOOK_URL: ${{ secrets.WECOM_WEBHOOK_URL }}
           DINGTALK_WEBHOOK_URL: ${{ secrets.DINGTALK_WEBHOOK_URL }}
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}

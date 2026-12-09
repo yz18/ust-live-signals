@@ -337,8 +337,14 @@ def main() -> None:
     charts_out = out_dir / "charts"
     charts_out.mkdir(parents=True, exist_ok=True)
 
-    # Attach recent history for static dashboard display
+    # Attach recent history & safe non-secret push diagnostics for static dashboard display
     report["recent_history"] = _read_recent_history(LOGS_DIR / "signal_history.csv", limit=20)
+    report["cloud_push_status"] = {
+        "feishu_secret_configured": bool(os.environ.get("FEISHU_WEBHOOK_URL", "").strip()),
+        "sent_channels": notif["sent_channels"],
+        "changed_keys": notif["changed_keys"],
+        "trigger_event": os.environ.get("GITHUB_EVENT_NAME", "local"),
+    }
     (out_dir / "latest_signals.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )

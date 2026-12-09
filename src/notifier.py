@@ -101,6 +101,7 @@ def format_signal_digest(
     report: Dict[str, object],
     header_tag: str = "【美债期货实盘信号】",
     closed_keys: List[str] | None = None,
+    dashboard_url: str = "",
 ) -> str:
     s1 = report["strategy_1"]
     s2 = report["strategy_2"]
@@ -121,6 +122,8 @@ def format_signal_digest(
             exit_notes.append(f"🚨 {name}平仓提醒: {reason}")
     if exit_notes:
         lines.extend(exit_notes)
+    if dashboard_url:
+        lines.append(f"📊 实时云端看板: {dashboard_url}")
     return "\n".join(lines)
 
 
@@ -156,7 +159,11 @@ def dispatch_notifications(
 
     only_on_change = bool(notif_cfg.get("push_on_signal_change_only", True))
     heartbeat = bool(notif_cfg.get("push_hourly_heartbeat", False))
-    bjt_hour = datetime.now(BJT).hour
+    bjt_now = datetime.now(BJT)
+    bjt_hour = bjt_now.hour
+    last_hb_hour = str(prev_state.get("_last_heartbeat_hour", "") or "")
+    current_hour_key = bjt_now.strftime("%Y-%m-%d %H")
+    hourly_due = heartbeat and (last_hb_hour != current_hour_key)
     cloud_briefing = cloud_mode and (bjt_hour in (9, 21))
 
     if closed_keys and opened_keys:
@@ -168,7 +175,9 @@ def dispatch_notifications(
     elif changed_keys:
         header_tag = "【🚨美债实盘信号变动】"
     elif force_push:
-        header_tag = "【✅美债云端推送测试】"
+        header_tag = "【✅美债云端实时播报】"
+    elif hourly_due:
+        header_tag = "【⏱️美债每小时定时播报】"
     elif cloud_briefing:
         header_tag = "【📋美债早晚定时巡检】"
     else:
@@ -179,11 +188,17 @@ def dispatch_notifications(
         or force_push
         or (not only_on_change)
         or bool(changed_keys)
-        or heartbeat
+        or hourly_due
         or cloud_briefing
     )
 
-    digest = format_signal_digest(report, header_tag=header_tag, closed_keys=closed_keys)
+    dashboard_url = str(notif_cfg.get("cloud_dashboard_url", "") or "").strip()
+    digest = format_signal_digest(
+        report,
+        header_tag=header_tag,
+        closed_keys=closed_keys,
+        dashboard_url=dashboard_url,
+    )
     title = f"{header_tag} {report['generated_at_bjt']} BJT"
     sent_channels: List[str] = []
 
@@ -253,5 +268,9 @@ def dispatch_notifications(
             except Exception:
                 pass
 
-    _save_state(curr_state)
+    new_hb_hour = current_hour_key if (should_send and sent_channels) else last_hb_hour
+    state_to_save = dict(curr_state)
+    if new_hb_hour:
+        state_to_save["_last_heartbeat_hour"] = new_hb_hour
+    _save_state(state_to_save)
     return {"changed_keys": changed_keys, "sent_channels": sent_channels, "digest": digest}

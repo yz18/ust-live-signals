@@ -26,7 +26,8 @@ notifications:
   windows_popup: true
   windows_beep: true
   push_on_signal_change_only: true
-  push_hourly_heartbeat: false
+  push_hourly_heartbeat: true
+  cloud_dashboard_url: "https://yz18.github.io/ust-live-signals/"
 
   # Optional: Paste your zero-cost webhook/token below (or put in config.local.yaml / GitHub Secrets)
   feishu_webhook_url: ""    # 飞书自定义机器人 Webhook
