@@ -344,13 +344,23 @@ def main() -> None:
     charts_out = out_dir / "charts"
     charts_out.mkdir(parents=True, exist_ok=True)
 
-    # Attach recent history & safe non-secret push diagnostics for static dashboard display
+    # Attach recent history & safe non-secret push diagnostics for static dashboard & local sync verification
     report["recent_history"] = _read_recent_history(LOGS_DIR / "signal_history.csv", limit=20)
     report["cloud_push_status"] = {
         "feishu_secret_configured": bool(os.environ.get("FEISHU_WEBHOOK_URL", "").strip()),
         "sent_channels": notif["sent_channels"],
         "changed_keys": notif["changed_keys"],
         "trigger_event": os.environ.get("GITHUB_EVENT_NAME", "local"),
+    }
+    report["sync_meta"] = {
+        "source": "cloud",
+        "snapshot_id": f"{report['generated_at_bjt'].replace(' ', 'T')}+08:00",
+        "trigger_event": os.environ.get("GITHUB_EVENT_NAME", "local"),
+        "github_run_id": os.environ.get("GITHUB_RUN_ID", ""),
+        "github_run_number": os.environ.get("GITHUB_RUN_NUMBER", ""),
+        "feishu_header_tag": notif.get("header_tag", ""),
+        "feishu_sent": "feishu" in notif.get("sent_channels", []),
+        "feishu_digest": notif.get("digest", ""),
     }
     (out_dir / "latest_signals.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"

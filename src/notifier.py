@@ -28,21 +28,22 @@ import requests
 BJT = ZoneInfo("Asia/Shanghai")
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATE_FILE = BASE_DIR / "logs" / "last_signal_state.json"
+LOCAL_UI_STATE_FILE = BASE_DIR / "logs" / "local_ui_state.json"
 STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
-def _load_last_state() -> Dict[str, str]:
-    if STATE_FILE.exists():
+def _load_last_state(state_file: Path = STATE_FILE) -> Dict[str, str]:
+    if state_file.exists():
         try:
-            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            return json.loads(state_file.read_text(encoding="utf-8"))
         except Exception:
             return {}
     return {}
 
 
-def _save_state(state: Dict[str, str]) -> None:
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+def _save_state(state: Dict[str, str], state_file: Path = STATE_FILE) -> None:
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _windows_notify(title: str, message: str, popup: bool = True, beep: bool = True) -> None:
@@ -160,7 +161,8 @@ def dispatch_notifications(
         "s2": str(report["strategy_2"]["signal"]),
         "s3": str(report["strategy_3"]["signal"]),
     }
-    prev_state = _load_last_state()
+    active_state_file = LOCAL_UI_STATE_FILE if disable_webhooks else STATE_FILE
+    prev_state = _load_last_state(active_state_file)
     changed_keys: List[str] = [k for k, v in curr_state.items() if prev_state.get(k) != v]
     closed_keys: List[str] = [
         k for k in changed_keys if prev_state.get(k) not in (None, "", "FLAT") and curr_state[k] == "FLAT"
@@ -176,7 +178,7 @@ def dispatch_notifications(
     last_hb_hour = str(prev_state.get("_last_heartbeat_hour", "") or "")
     current_hour_key = bjt_now.strftime("%Y-%m-%d %H")
     hourly_due = heartbeat and (last_hb_hour != current_hour_key)
-    cloud_briefing = cloud_mode and (bjt_hour in (9, 21))
+    cloud_briefing = cloud_mode and (bjt_hour in (9, 21)) and (last_hb_hour != current_hour_key)
 
     if closed_keys and opened_keys:
         header_tag = "【🚨美债平仓+新建仓信号】"
@@ -286,5 +288,11 @@ def dispatch_notifications(
     state_to_save = dict(curr_state)
     if new_hb_hour:
         state_to_save["_last_heartbeat_hour"] = new_hb_hour
-    _save_state(state_to_save)
-    return {"changed_keys": changed_keys, "sent_channels": sent_channels, "digest": digest}
+    _save_state(state_to_save, active_state_file)
+    return {
+        "changed_keys": changed_keys,
+        "sent_channels": sent_channels,
+        "digest": digest,
+        "header_tag": header_tag,
+        "should_send": should_send,
+    }

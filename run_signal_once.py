@@ -191,11 +191,24 @@ def main() -> None:
     parser.add_argument("--use-cache", action="store_true", help="Allow recent cached data")
     parser.add_argument("--force-popup", action="store_true", help="Force notification dispatch")
     parser.add_argument("--no-popup", action="store_true", help="Disable Windows toast/beep")
+    parser.add_argument(
+        "--allow-webhooks",
+        action="store_true",
+        help="Explicitly allow local run to send Feishu/WeCom/DingTalk webhooks (off by default to avoid cloud conflicts)",
+    )
     args = parser.parse_args()
 
     cfg = load_config()
     report = generate_live_report(use_cache=args.use_cache)
-    notif = dispatch_notifications(report, cfg, force_popup=args.force_popup, disable_popup=args.no_popup)
+    allow_local_wh = bool((cfg.get("notifications") or {}).get("local_dashboard_push_webhooks", False))
+    disable_webhooks = not (args.allow_webhooks or allow_local_wh)
+    notif = dispatch_notifications(
+        report,
+        cfg,
+        force_popup=args.force_popup,
+        disable_popup=args.no_popup,
+        disable_webhooks=disable_webhooks,
+    )
 
     print("=" * 72)
     print(f"美债期货实盘信号雷达 | 生成时间(BJT): {report['generated_at_bjt']}")

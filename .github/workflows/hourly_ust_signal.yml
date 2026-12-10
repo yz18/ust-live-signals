@@ -5,14 +5,17 @@ on:
     branches:
       - main
   schedule:
-    # Runs 24/7 at off-peak :17 past every hour UTC -> matches BJT; avoids sub-hourly free-tier throttling.
+    # Built-in fallback only (GitHub free-tier cron can delay/drop runs);
+    # Primary reliable trigger should call workflow_dispatch / repository_dispatch hourly at :11 via external cron.
     - cron: '17 * * * *'
+  repository_dispatch:
+    types: [hourly-signal]
   workflow_dispatch:
     inputs:
       force_push:
-        description: '立即强制推送一条实盘测试信号到手机/邮箱'
+        description: '忽略本小时去重，立即强制推送一条实盘测试信号到飞书/邮箱'
         required: false
-        default: true
+        default: false
         type: boolean
 
 permissions:

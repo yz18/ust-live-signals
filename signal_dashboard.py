@@ -1,15 +1,17 @@
-"""Zero-Cost Local Auto-Refreshing Signal Web Dashboard (http://127.0.0.1:8765).
+"""Zero-Cost Local Signal Web Dashboard (http://127.0.0.1:8765) with Cloud Single-Source-of-Truth Sync.
 
-Replaces paid TradingView alerts with:
-- Automatic background signal refresh every hour at :11 past the hour (after CME/Yahoo 10-min feed delay)
-- Instant manual 'Refresh Now' button
-- Browser Web Audio + Desktop Notification on signal flips
-- Live view of all 3 strategies (H27 contracts + CBOT 32nds), Event Study stats, Macro Factors, and Live Fed/UST News!
+Architecture (Zero Cloud/Local Conflict & 100% Feishu Consistency):
+- Default mode mirrors the authoritative Cloud snapshot (https://yz18.github.io/ust-live-signals/latest_signals.json),
+  so every price, Z-score, macro score, news score, and signal displayed locally matches Feishu 100%.
+- Feishu/Webhook alerts are strictly owned by the 24/7 Cloud runner (local dashboard NEVER sends Feishu alerts).
+- Includes an explicit '本地即时重算' button when you want right-this-second intraday quotes, complete with an
+  automatic side-by-side comparison against the latest Cloud/Feishu snapshot.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import html
 import json
 import socket
@@ -20,7 +22,10 @@ import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Tuple
+from zoneinfo import ZoneInfo
+
+import requests
 
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
@@ -28,12 +33,21 @@ sys.path.insert(0, str(BASE_DIR))
 from run_signal_once import generate_live_report, load_config
 from src.notifier import dispatch_notifications
 
+BJT = ZoneInfo("Asia/Shanghai")
 REPORTS_DIR = BASE_DIR / "reports"
 CHARTS_DIR = REPORTS_DIR / "charts"
-MAX_STALE_SEC = 900  # Refresh automatically if latest_signals.json is older than 15 minutes
+DEFAULT_CLOUD_URL = "https://yz18.github.io/ust-live-signals/latest_signals.json"
+CLOUD_CACHE_TTL_SEC = 30  # Avoid hitting GitHub Pages more than once per 30s on auto polling
+LOCAL_FALLBACK_STALE_SEC = 900
 
 _LOCK = threading.RLock()
 _REFRESHING = False
+_VIEW_MODE = "cloud"  # "cloud" | "local_override"
+_LAST_CLOUD_SNAPSHOT: Dict[str, object] | None = None
+_LAST_CLOUD_FETCH_TS: float = 0.0
+_LAST_CLOUD_ERROR: str = ""
+_LAST_NOTIFIED_CLOUD_TS: str = ""
+_LAST_LOCAL_REPORT: Dict[str, object] | None = None
 
 
 def _read_cached_report() -> Dict[str, object] | None:
@@ -46,60 +60,235 @@ def _read_cached_report() -> Dict[str, object] | None:
     return None
 
 
-def _ensure_latest_report(force_refresh: bool = False) -> Dict[str, object]:
-    global _REFRESHING
-    latest_path = REPORTS_DIR / "latest_signals.json"
+def _calc_bjt_age_min(generated_at_bjt: str) -> float:
+    try:
+        dt = datetime.strptime(generated_at_bjt.strip()[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=BJT)
+        return max(0.0, round((datetime.now(BJT) - dt).total_seconds() / 60.0, 1))
+    except Exception:
+        return 9999.0
 
-    if not force_refresh:
-        cached = _read_cached_report()
-        if cached is not None:
-            age = time.time() - latest_path.stat().st_mtime
-            if _REFRESHING:
-                cached["is_refreshing"] = True
-                return cached
-            if age <= MAX_STALE_SEC:
-                cached["is_refreshing"] = False
-                return cached
+
+def _get_cloud_cfg(cfg: Dict[str, object]) -> Tuple[bool, str, float]:
+    dash_cfg = cfg.get("dashboard", {}) or {}
+    enabled = bool(dash_cfg.get("cloud_sync_enabled", True))
+    url = str(dash_cfg.get("cloud_snapshot_url", "") or DEFAULT_CLOUD_URL).strip()
+    stale_warn = float(dash_cfg.get("cloud_sync_stale_warn_min", 80))
+    return enabled, url, stale_warn
+
+
+def _fetch_cloud_snapshot(url: str, force: bool = False, timeout: float = 8.0) -> Tuple[Dict[str, object] | None, str]:
+    global _LAST_CLOUD_SNAPSHOT, _LAST_CLOUD_FETCH_TS, _LAST_CLOUD_ERROR
+    if not force and _LAST_CLOUD_SNAPSHOT is not None and (time.time() - _LAST_CLOUD_FETCH_TS) <= CLOUD_CACHE_TTL_SEC:
+        return copy.deepcopy(_LAST_CLOUD_SNAPSHOT), ""
+
+    sep = "&" if "?" in url else "?"
+    req_url = f"{url}{sep}t={int(time.time() * 1000)}"
+    try:
+        resp = requests.get(
+            req_url,
+            headers={"Cache-Control": "no-cache", "Pragma": "no-cache", "User-Agent": "UST-Signal-Hub/1.0"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict) or "strategy_1" not in data or "generated_at_bjt" not in data:
+            raise ValueError("Invalid cloud snapshot schema")
+        _LAST_CLOUD_SNAPSHOT = data
+        _LAST_CLOUD_FETCH_TS = time.time()
+        _LAST_CLOUD_ERROR = ""
+        return copy.deepcopy(data), ""
+    except Exception as exc:
+        err = str(exc)
+        _LAST_CLOUD_ERROR = err
+        return None, err
+
+
+def _compare_with_cloud(local_rep: Dict[str, object], cloud_rep: Dict[str, object] | None) -> Tuple[bool, str]:
+    if not cloud_rep:
+        return False, "暂未获取到云端/飞书最新快照，无法比对"
+    cloud_ts = str(cloud_rep.get("generated_at_bjt", ""))
+    diffs = []
+    labels = [("strategy_1", "策略一(1H)"), ("strategy_2", "策略二(曲线)"), ("strategy_3", "策略三(基本面)")]
+    for key, label in labels:
+        c_sig = str((cloud_rep.get(key) or {}).get("signal", ""))
+        l_sig = str((local_rep.get(key) or {}).get("signal", ""))
+        if c_sig != l_sig:
+            diffs.append(f"{label}: 飞书={c_sig} vs 本地={l_sig}")
+    if not diffs:
+        return True, f"✅ 三策略方向与最近一期飞书/云端快照({cloud_ts} BJT)完全一致（盘中实时价格略有浮动属正常）"
+    return False, f"⚠️ 盘中方向相对飞书/云端快照({cloud_ts} BJT)已变化: {'; '.join(diffs)}（云端将在下一轮自动更新并推送飞书）"
+
+
+def _extract_feishu_digest(cloud_rep: Dict[str, object] | None) -> str:
+    if not cloud_rep:
+        return ""
+    sm = cloud_rep.get("sync_meta") or {}
+    if isinstance(sm, dict) and sm.get("feishu_digest"):
+        return str(sm["feishu_digest"])
+    return ""
+
+
+def _notify_local_only(report: Dict[str, object], cfg: Dict[str, object]) -> None:
+    """Trigger local Windows popup/beep only (strictly disables all Feishu/remote webhooks)."""
+    allow_local_wh = bool((cfg.get("notifications") or {}).get("local_dashboard_push_webhooks", False))
+    dispatch_notifications(
+        report,
+        cfg,
+        force_popup=False,
+        disable_popup=False,
+        disable_webhooks=(not allow_local_wh),
+    )
+
+
+def _get_dashboard_report(mode: str = "auto") -> Dict[str, object]:
+    """Fetch dashboard payload.
+
+    Modes:
+      - 'auto': returns authoritative Cloud snapshot (or stays on fresh local override until newer cloud arrives)
+      - 'sync_cloud': forces immediate sync with Cloud/Feishu authoritative snapshot
+      - 'local_live': runs fresh local calculation (never pushes Feishu) and compares against Cloud/Feishu
+    """
+    global _REFRESHING, _VIEW_MODE, _LAST_LOCAL_REPORT, _LAST_NOTIFIED_CLOUD_TS
+    cfg = load_config()
+    cloud_enabled, cloud_url, stale_warn_min = _get_cloud_cfg(cfg)
 
     with _LOCK:
-        # Re-check inside lock in case another thread just finished refreshing
-        if not force_refresh:
-            cached = _read_cached_report()
-            if cached is not None and (time.time() - latest_path.stat().st_mtime) <= MAX_STALE_SEC:
-                cached["is_refreshing"] = False
-                return cached
+        # 1) Explicit local live recompute (does NOT push Feishu; shows live comparison vs Cloud/Feishu)
+        if mode == "local_live":
+            _REFRESHING = True
+            try:
+                cloud_snap, _ = _fetch_cloud_snapshot(cloud_url, force=False) if cloud_enabled else (None, "")
+                report = generate_live_report(use_cache=False)
+                _notify_local_only(report, cfg)
+                matches, diff_cn = _compare_with_cloud(report, cloud_snap)
+                cloud_ts = str(cloud_snap.get("generated_at_bjt", "")) if cloud_snap else ""
+                report["local_sync_status"] = {
+                    "mode": "local_override",
+                    "matches_cloud": matches,
+                    "cloud_generated_at_bjt": cloud_ts,
+                    "cloud_age_min": _calc_bjt_age_min(cloud_ts) if cloud_ts else None,
+                    "feishu_digest": _extract_feishu_digest(cloud_snap),
+                    "banner_cn": (
+                        f"🔵 本地即时重算 ({report['generated_at_bjt']} BJT · 仅本地展示，绝不推飞书) | {diff_cn}"
+                    ),
+                }
+                report["is_refreshing"] = False
+                _VIEW_MODE = "local_override"
+                _LAST_LOCAL_REPORT = copy.deepcopy(report)
+                return report
+            finally:
+                _REFRESHING = False
+
+        # 2) Cloud Single-Source-of-Truth Sync (default for 'auto' and 'sync_cloud')
+        if cloud_enabled:
+            force_cloud = (mode == "sync_cloud")
+            cloud_snap, cloud_err = _fetch_cloud_snapshot(cloud_url, force=force_cloud)
+
+            # If user previously clicked 'local_live', keep showing it on auto-poll ONLY until a newer Cloud snapshot arrives
+            if (
+                mode == "auto"
+                and _VIEW_MODE == "local_override"
+                and _LAST_LOCAL_REPORT is not None
+            ):
+                local_ts = str(_LAST_LOCAL_REPORT.get("generated_at_bjt", ""))
+                cloud_ts = str(cloud_snap.get("generated_at_bjt", "")) if cloud_snap else ""
+                if not cloud_snap or cloud_ts <= local_ts:
+                    out = copy.deepcopy(_LAST_LOCAL_REPORT)
+                    out["is_refreshing"] = _REFRESHING
+                    return out
+                # A newer cloud snapshot arrived -> automatically return to authoritative cloud mode
+                _VIEW_MODE = "cloud"
+
+            if cloud_snap is not None:
+                _VIEW_MODE = "cloud"
+                cloud_ts = str(cloud_snap.get("generated_at_bjt", ""))
+                age_min = _calc_bjt_age_min(cloud_ts)
+                sm = cloud_snap.get("sync_meta") or {}
+                cps = cloud_snap.get("cloud_push_status") or {}
+                trig = str(sm.get("trigger_event") or cps.get("trigger_event") or "cloud")
+                is_stale_cloud = age_min > stale_warn_min
+
+                if is_stale_cloud:
+                    status_mode = "cloud_stale_warning"
+                    banner_cn = (
+                        f"🟡 云端/飞书最新快照停留在 {cloud_ts} BJT（已滞后 {age_min:.0f} 分钟，触发源={trig}）| "
+                        f"为防口径冲突当前仍显示云端同源数据；请检查外部定时器或点击右侧「本地即时重算」"
+                    )
+                else:
+                    status_mode = "cloud_synced"
+                    banner_cn = (
+                        f"🟢 已与云端/飞书 100% 同源同步 | 云端快照: {cloud_ts} BJT（距今 {age_min:.0f} 分钟，触发源={trig}）| "
+                        f"飞书由云端单脑推送，本地零冲突"
+                    )
+
+                cloud_snap["local_sync_status"] = {
+                    "mode": status_mode,
+                    "matches_cloud": True,
+                    "cloud_generated_at_bjt": cloud_ts,
+                    "cloud_age_min": age_min,
+                    "cloud_trigger_event": trig,
+                    "feishu_digest": _extract_feishu_digest(cloud_snap),
+                    "banner_cn": banner_cn,
+                }
+                cloud_snap["is_refreshing"] = False
+
+                # Persist synced cloud snapshot locally as offline backup and pop local Windows toast on new cloud updates
+                try:
+                    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+                    (REPORTS_DIR / "latest_signals.json").write_text(
+                        json.dumps(cloud_snap, ensure_ascii=False, indent=2), encoding="utf-8"
+                    )
+                except Exception:
+                    pass
+
+                if cloud_ts and cloud_ts != _LAST_NOTIFIED_CLOUD_TS:
+                    _LAST_NOTIFIED_CLOUD_TS = cloud_ts
+                    try:
+                        _notify_local_only(cloud_snap, cfg)
+                    except Exception:
+                        pass
+
+                return cloud_snap
+
+        # 3) Fallback if cloud sync is disabled or temporarily unreachable
+        cached = _read_cached_report()
+        latest_path = REPORTS_DIR / "latest_signals.json"
+        if cached is not None and (time.time() - latest_path.stat().st_mtime) <= LOCAL_FALLBACK_STALE_SEC:
+            cached["is_refreshing"] = _REFRESHING
+            cached["local_sync_status"] = {
+                "mode": "local_fallback",
+                "matches_cloud": False,
+                "cloud_generated_at_bjt": "",
+                "feishu_digest": _extract_feishu_digest(cached),
+                "banner_cn": f"🟠 暂无法连接云端看板（{_LAST_CLOUD_ERROR or '已关闭云端同步'}），当前展示本地最近缓存（绝不推飞书）",
+            }
+            return cached
+
         _REFRESHING = True
         try:
             report = generate_live_report(use_cache=False)
-            cfg = load_config()
-            disable_webhooks = not bool((cfg.get("notifications") or {}).get("local_dashboard_push_webhooks", False))
-            dispatch_notifications(
-                report,
-                cfg,
-                force_popup=False,
-                disable_popup=False,
-                disable_webhooks=disable_webhooks,
-            )
+            _notify_local_only(report, cfg)
+            report["local_sync_status"] = {
+                "mode": "local_fallback",
+                "matches_cloud": False,
+                "cloud_generated_at_bjt": "",
+                "feishu_digest": "",
+                "banner_cn": f"🟠 暂无法连接云端看板（{_LAST_CLOUD_ERROR or '已关闭云端同步'}），已自动降级为本地计算（绝不推飞书）",
+            }
             report["is_refreshing"] = False
             return report
         finally:
             _REFRESHING = False
 
 
-def _background_scheduler(refresh_minute: int = 11) -> None:
-    last_run_hour_key = ""
-    latest_path = REPORTS_DIR / "latest_signals.json"
+def _background_cloud_poller(interval_sec: int = 180) -> None:
+    """Lightweight background poller that syncs new Cloud/Feishu snapshots every 3 minutes."""
     while True:
-        now = datetime.now()
-        hour_key = now.strftime("%Y-%m-%d %H")
-        file_stale = (not latest_path.exists()) or ((time.time() - latest_path.stat().st_mtime) > 3600)
-        if (now.minute >= refresh_minute and hour_key != last_run_hour_key) or file_stale:
-            try:
-                _ensure_latest_report(force_refresh=True)
-                last_run_hour_key = hour_key
-            except Exception:
-                pass
-        time.sleep(20)
+        try:
+            _get_dashboard_report(mode="auto")
+        except Exception:
+            pass
+        time.sleep(interval_sec)
 
 
 def _render_html() -> str:
@@ -111,11 +300,19 @@ def _render_html() -> str:
 <style>
   body { font-family: "Microsoft YaHei", -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
   .wrap { max-width: 1280px; margin: 0 auto; }
-  .header { display: flex; justify-content: space-between; align-items: center; background: #1e293b; padding: 16px 22px; border-radius: 12px; border: 1px solid #334155; margin-bottom: 18px; }
+  .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; background: #1e293b; padding: 16px 22px; border-radius: 12px; border: 1px solid #334155; margin-bottom: 12px; }
   .title { font-size: 20px; font-weight: 700; color: #f8fafc; }
   .sub { font-size: 13px; color: #94a3b8; margin-top: 4px; }
-  .btn { background: #2563eb; color: #fff; border: none; padding: 10px 16px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+  .btn-group { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn { background: #2563eb; color: #fff; border: none; padding: 9px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; }
   .btn:hover { background: #1d4ed8; }
+  .btn-secondary { background: #334155; color: #e2e8f0; border: 1px solid #475569; }
+  .btn-secondary:hover { background: #475569; }
+  .sync-bar { padding: 10px 14px; border-radius: 10px; font-size: 13px; line-height: 1.5; margin-bottom: 14px; border: 1px solid #334155; background: #1e293b; }
+  .sync-ok { background: #052e16; border-color: #16a34a; color: #bbf7d0; }
+  .sync-warn { background: #451a03; border-color: #d97706; color: #fde68a; }
+  .sync-local { background: #172554; border-color: #3b82f6; color: #bfdbfe; }
+  .feishu-box { background: #0f172a; border: 1px dashed #334155; border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; font-size: 12.5px; color: #cbd5e1; white-space: pre-wrap; line-height: 1.6; display: none; }
   .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 18px; }
   .grid2 { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 16px; margin-bottom: 18px; }
   .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; }
@@ -152,13 +349,17 @@ def _render_html() -> str:
 <div class="wrap">
   <div class="header">
     <div>
-      <div class="title">美债期货实盘信号雷达 (1H技术 + 曲线中性 + 基本面新闻)</div>
-      <div class="sub" id="metaLine">正在加载最新信号...</div>
+      <div class="title">美债期货实盘信号雷达 (云端/飞书同源同步 · 本地零冲突)</div>
+      <div class="sub" id="metaLine">正在同步云端/飞书最新权威快照...</div>
     </div>
-    <div>
-      <button class="btn" id="refreshBtn" onclick="manualRefresh()">立即刷新实盘信号</button>
+    <div class="btn-group">
+      <button class="btn" id="syncCloudBtn" onclick="syncCloudNow()">同步云端/飞书最新</button>
+      <button class="btn btn-secondary" id="refreshLocalBtn" onclick="manualLocalRefresh()">本地即时重算(不推飞书)</button>
     </div>
   </div>
+
+  <div class="sync-bar" id="syncBar">正在检查云端与飞书同步状态...</div>
+  <div class="feishu-box" id="feishuBox"></div>
 
   <div class="grid3" id="cards"></div>
 
@@ -265,6 +466,25 @@ function render(d) {
   document.getElementById("metaLine").innerText =
     `${staleWarn}全站统一北京时间: ${d.generated_at_bjt} BJT${syncNote} | 官方收益率(${ys.as_of_bjt || ys.as_of_date || ""}): 2Y=${ys.nom_2y}% 5Y=${ys.nom_5y}% 10Y=${ys.nom_10y}% (实际${ys.real_10y}%) 30Y=${ys.nom_30y}% | ${d.active_contract_note}`;
 
+  const ls = d.local_sync_status || {};
+  const syncBar = document.getElementById("syncBar");
+  if (syncBar) {
+    syncBar.className = "sync-bar " + (
+      ls.mode === "cloud_synced" ? "sync-ok" :
+      ls.mode === "local_override" ? "sync-local" : "sync-warn"
+    );
+    syncBar.innerText = ls.banner_cn || "🟢 已与云端/飞书同源同步";
+  }
+  const feishuBox = document.getElementById("feishuBox");
+  if (feishuBox) {
+    if (ls.feishu_digest) {
+      feishuBox.style.display = "block";
+      feishuBox.innerText = "📨 最近一期云端飞书推送口径（权威对照）：\n" + ls.feishu_digest;
+    } else {
+      feishuBox.style.display = "none";
+    }
+  }
+
   const s1 = d.strategy_1, s2 = d.strategy_2, s3 = d.strategy_3;
   const sigKey = `${s1.signal}|${s2.signal}|${s3.signal}`;
   if (lastSigKey && lastSigKey !== sigKey) {
@@ -357,26 +577,49 @@ async function fetchSignals() {
   } catch (e) {}
 }
 
-async function manualRefresh() {
+async function syncCloudNow() {
   if (isManualRefreshing) return;
   isManualRefreshing = true;
-  const btn = document.getElementById("refreshBtn");
+  const btn = document.getElementById("syncCloudBtn");
   if (btn) {
     btn.disabled = true;
-    btn.innerText = "正在刷新行情...";
+    btn.innerText = "正在同步云端...";
   }
-  document.getElementById("metaLine").innerText = "正在并发抓取最新行情与新闻，预计 15~35 秒，请稍候...";
   try {
-    const res = await fetch("/api/refresh?t=" + Date.now(), { cache: "no-store" });
+    const res = await fetch("/api/sync_cloud?t=" + Date.now(), { cache: "no-store" });
     const data = await res.json();
     render(data);
   } catch (e) {
-    document.getElementById("metaLine").innerText = "刷新失败，请检查网络连接后重试。";
+    document.getElementById("metaLine").innerText = "同步云端失败，请检查网络连接后重试。";
   } finally {
     isManualRefreshing = false;
     if (btn) {
       btn.disabled = false;
-      btn.innerText = "立即刷新实盘信号";
+      btn.innerText = "同步云端/飞书最新";
+    }
+  }
+}
+
+async function manualLocalRefresh() {
+  if (isManualRefreshing) return;
+  isManualRefreshing = true;
+  const btn = document.getElementById("refreshLocalBtn");
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = "正在本地重算...";
+  }
+  document.getElementById("metaLine").innerText = "正在本地并发抓取最新盘中行情（仅本地查看，绝不推飞书），预计 15~35 秒...";
+  try {
+    const res = await fetch("/api/refresh_local?t=" + Date.now(), { cache: "no-store" });
+    const data = await res.json();
+    render(data);
+  } catch (e) {
+    document.getElementById("metaLine").innerText = "本地重算失败，请检查网络连接后重试。";
+  } finally {
+    isManualRefreshing = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = "本地即时重算(不推飞书)";
     }
   }
 }
@@ -406,10 +649,13 @@ class SignalHandler(BaseHTTPRequestHandler):
         if path == "/":
             self._send_no_cache(200, "text/html; charset=utf-8", _render_html().encode("utf-8"))
         elif path == "/api/signals":
-            data = _ensure_latest_report(force_refresh=False)
+            data = _get_dashboard_report(mode="auto")
             self._send_no_cache(200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False).encode("utf-8"))
-        elif path == "/api/refresh":
-            data = _ensure_latest_report(force_refresh=True)
+        elif path in ("/api/refresh", "/api/sync_cloud"):
+            data = _get_dashboard_report(mode="sync_cloud")
+            self._send_no_cache(200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False).encode("utf-8"))
+        elif path == "/api/refresh_local":
+            data = _get_dashboard_report(mode="local_live")
             self._send_no_cache(200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False).encode("utf-8"))
         elif path.startswith("/charts/"):
             fname = Path(path).name
@@ -457,18 +703,13 @@ def main() -> None:
             webbrowser.open(url)
         return
 
-    cfg = load_config()
-    refresh_min = int(cfg.get("dashboard", {}).get("auto_refresh_minute", 11))
+    # Immediately sync authoritative Cloud/Feishu snapshot on startup (zero Yahoo delay, 100% consistent with Feishu)
+    threading.Thread(target=_get_dashboard_report, kwargs={"mode": "sync_cloud"}, daemon=True).start()
 
-    # Refresh in background immediately on startup if file is missing or older than 5 minutes
-    latest_path = REPORTS_DIR / "latest_signals.json"
-    if (not latest_path.exists()) or ((time.time() - latest_path.stat().st_mtime) > 300):
-        threading.Thread(target=_ensure_latest_report, kwargs={"force_refresh": True}, daemon=True).start()
-
-    t = threading.Thread(target=_background_scheduler, args=(refresh_min,), daemon=True)
+    t = threading.Thread(target=_background_cloud_poller, args=(180,), daemon=True)
     t.start()
 
-    print(f"US Treasury Signal Hub running at {url} (Auto-refresh every hour at :{refresh_min:02d})")
+    print(f"US Treasury Signal Hub running at {url} (Cloud/Feishu Single-Source Sync, polling every 3 min)")
     if not args.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
 

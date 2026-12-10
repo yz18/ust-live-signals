@@ -20,6 +20,9 @@ dashboard:
   host: "127.0.0.1"
   port: 8765
   auto_refresh_minute: 11 # Runs automatically every hour at :11 (after Yahoo 10-min CME delay)
+  cloud_sync_enabled: true # 本地看板默认直接同步云端权威快照，确保与飞书推送100%同源一致、零冲突
+  cloud_snapshot_url: "https://yz18.github.io/ust-live-signals/latest_signals.json"
+  cloud_sync_stale_warn_min: 80 # 云端快照超过该分钟数未更新时在本地看板顶部给出醒目滞后提示
 
 notifications:
   # Out-of-the-box Windows desktop notification + audio beep (zero setup)
