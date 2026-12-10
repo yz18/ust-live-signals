@@ -523,8 +523,21 @@ def backtest_curve_spread(
         pos = new_pos
         pos_arr[t] = pos
 
+    open_position: Dict[str, object] | None = None
     if pos != 0 and entry_events:
-        entry_events[-1]["held_days"] = (n - 1) - entry_idx
+        held_days_now = (n - 1) - entry_idx
+        entry_events[-1]["held_days"] = held_days_now
+        gross_open_usd = float(pnl_gross[entry_idx + 1 :].sum())
+        net_open_usd = gross_open_usd - rt_cost_total - roll_cost_accum
+        short_ts = entry_bjt_short[5:16] if len(entry_bjt_short) >= 16 else entry_bjt_short
+        open_position = {
+            "entry_time_bjt": str(entry_events[-1]["time_bjt"]),
+            "entry_time_short": short_ts,
+            "entry_price_desc": str(entry_events[-1]["price_desc"]),
+            "held_days": held_days_now,
+            "unrealized_gross_usd": round(gross_open_usd, 2),
+            "unrealized_net_usd": round(net_open_usd, 2),
+        }
 
     df = df.copy()
     df["position"] = pos_arr
@@ -572,6 +585,7 @@ def backtest_curve_spread(
         "trades": trade_log,
         "entry_events": entry_events,
         "exit_events": exit_events,
+        "open_position": open_position,
         "rt_cost_total": rt_cost_total,
         "margin_est_usd": round(margin_est, 0),
         "entry_z": entry_z,
@@ -692,10 +706,24 @@ def extract_live_curve_signal(curve_selection: Dict[str, object]) -> Dict[str, o
             f"止损: |Z|>={best['stop_z']:.2f} (1σ价差≈${roll_std:.0f}/组)"
         )
 
-    if pos != 0 and last_entry:
+    open_pos = best.get("open_position")
+    entry_time_short = ""
+    entry_price_desc = ""
+    held_days = 0
+    unrealized_gross_usd = None
+    unrealized_net_usd = None
+
+    if pos != 0 and open_pos:
+        entry_time_short = str(open_pos["entry_time_short"])
+        entry_price_desc = str(open_pos["entry_price_desc"])
+        held_days = int(open_pos["held_days"])
+        unrealized_gross_usd = float(open_pos["unrealized_gross_usd"])
+        unrealized_net_usd = float(open_pos["unrealized_net_usd"])
+        pnl_word = "浮盈" if unrealized_gross_usd >= 0 else "浮亏"
+        pnl_disp = f"{pnl_word} {unrealized_gross_usd:+.1f} USD (扣费净 {unrealized_net_usd:+.1f} USD)"
         lifecycle_cn = (
-            f"首次触发: {last_entry['time_bjt']} (入场Z={last_entry.get('entry_z', z):+.2f}, "
-            f"已持仓 {last_entry.get('held_days', 0)}/{best['max_hold_days']} 天)"
+            f"首次触发: {open_pos['entry_time_bjt']} (入场Z={last_entry.get('entry_z', z) if last_entry else z:+.2f}, "
+            f"已持仓 {held_days}/{best['max_hold_days']} 天 | 最新{pnl_disp})"
         )
         if abs(z) >= 1.8:
             catchup_advice_cn = "✅ 价差仍处极值区(|Z|>=1.8)，早起/次日未建仓者仍可双腿同步入场"
@@ -738,6 +766,11 @@ def extract_live_curve_signal(curve_selection: Dict[str, object]) -> Dict[str, o
         "leg2_contract": s2.active_contract,
         "leg2_lots": pair.long_lots,
         "leg2_price_dual": format_price_dual(float(last["raw2"]), pair.long_leg),
+        "entry_time_short": entry_time_short,
+        "entry_price_desc": entry_price_desc,
+        "held_days": held_days,
+        "unrealized_gross_usd": unrealized_gross_usd,
+        "unrealized_net_usd": unrealized_net_usd,
         "expected_reversion_days": med_days,
         "event_study_win_t5_pct": win_t5,
         "ou_half_life_days": best["event_study"]["ou_half_life"],

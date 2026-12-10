@@ -370,6 +370,7 @@ def backtest_macro_strategy(
                 entry_score_val = float(s)
                 entry_date_str = date_str
                 entry_bjt_short = str(t_info["short_bjt"])
+                entry_raw_px = float(raw_closes[t])
                 entry_contract = c_t
                 roll_cost_accum = 0.0
                 roll_notes = []
@@ -387,6 +388,8 @@ def backtest_macro_strategy(
                         "sort_ts": t_info["sort_ts"],
                         "direction_cn": "建仓做多" if new_pos == 1 else "建仓做空",
                         "price_desc": px_desc,
+                        "entry_price": round(entry_raw_px, 4),
+                        "entry_price_dual": format_price_dual(entry_raw_px, cfg.symbol),
                         "reason_cn": entry_reason,
                         "status_cn": "当前持仓中",
                         "held_days": 0,
@@ -403,8 +406,22 @@ def backtest_macro_strategy(
         pos_arr[t] = pos
         stop_arr[t] = stop_px
 
+    open_position: Dict[str, object] | None = None
     if pos != 0 and entry_events:
-        entry_events[-1]["held_days"] = (n - 1) - entry_idx
+        held_days_now = (n - 1) - entry_idx
+        entry_events[-1]["held_days"] = held_days_now
+        gross_open_usd = float(pnl_gross[entry_idx + 1 :].sum())
+        net_open_usd = gross_open_usd - spec.round_trip_cost_usd * lots - roll_cost_accum
+        short_ts = entry_bjt_short[5:16] if len(entry_bjt_short) >= 16 else entry_bjt_short
+        open_position = {
+            "entry_time_bjt": str(entry_events[-1]["time_bjt"]),
+            "entry_time_short": short_ts,
+            "entry_price": float(entry_events[-1]["entry_price"]),
+            "entry_price_dual": str(entry_events[-1]["entry_price_dual"]),
+            "held_days": held_days_now,
+            "unrealized_gross_usd": round(gross_open_usd, 2),
+            "unrealized_net_usd": round(net_open_usd, 2),
+        }
 
     df = df.copy()
     df["signal_score"] = sig_vals
@@ -453,6 +470,7 @@ def backtest_macro_strategy(
         "trades": trade_log,
         "entry_events": entry_events,
         "exit_events": exit_events,
+        "open_position": open_position,
         "metrics_all": _metrics(df, trade_log),
         "metrics_is": _metrics(df_is, tr_is) if len(df_is) > 30 else {},
         "metrics_oos": _metrics(df_oos, tr_oos) if len(df_oos) > 30 else {},
@@ -528,10 +546,27 @@ def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str,
             badge_class = "FLAT"
             action_cn = f"空仓观望 (基本面得分 {quant_score:+.2f}，未达阈值 ±{cfg.entry_thresh:.2f})"
 
-    if pos != 0 and last_entry:
+    open_pos = bt_result.get("open_position")
+    entry_time_short = ""
+    entry_price = None
+    entry_price_dual = ""
+    held_days = 0
+    unrealized_gross_usd = None
+    unrealized_net_usd = None
+
+    if pos != 0 and open_pos:
+        entry_time_short = str(open_pos["entry_time_short"])
+        entry_price = float(open_pos["entry_price"])
+        entry_price_dual = str(open_pos["entry_price_dual"])
+        held_days = int(open_pos["held_days"])
+        unrealized_gross_usd = float(open_pos["unrealized_gross_usd"])
+        unrealized_net_usd = float(open_pos["unrealized_net_usd"])
+        pnl_word = "浮盈" if unrealized_gross_usd >= 0 else "浮亏"
+        pnl_disp = f"{pnl_word} {unrealized_gross_usd:+.1f} USD (扣费净 {unrealized_net_usd:+.1f} USD)"
         lifecycle_cn = (
-            f"首次触发: {last_entry['time_bjt']} (入场得分 {last_entry.get('entry_score', quant_score):+.2f}, "
-            f"已持仓 {last_entry.get('held_days', 0)}/{cfg.max_hold_days} 天)"
+            f"首次触发: {open_pos['entry_time_bjt']} @ {entry_price_dual} "
+            f"(入场得分 {last_entry.get('entry_score', quant_score) if last_entry else quant_score:+.2f}, "
+            f"已持仓 {held_days}/{cfg.max_hold_days} 天 | 最新{pnl_disp})"
         )
         if abs(quant_score) >= 1.1:
             catchup_advice_cn = "✅ 基本面偏离仍显著，日内未建仓者可正常入场"
@@ -567,6 +602,12 @@ def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str,
         "price": round(raw_px, 4),
         "price_dual": format_price_dual(raw_px, cfg.symbol),
         "stop_loss_dual": format_price_dual(sl_live, cfg.symbol),
+        "entry_time_short": entry_time_short,
+        "entry_price": entry_price,
+        "entry_price_dual": entry_price_dual,
+        "held_days": held_days,
+        "unrealized_gross_usd": unrealized_gross_usd,
+        "unrealized_net_usd": unrealized_net_usd,
         "macro_score": round(quant_score, 3),
         "fv_yield_10y_pred": round(float(last["fv_yield_pred"]), 3),
         "actual_yield_10y": round(float(last["actual_yield"]), 3),

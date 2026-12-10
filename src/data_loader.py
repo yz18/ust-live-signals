@@ -470,6 +470,52 @@ def audit_missing_values(df: pd.DataFrame, name: str = "dataset") -> Dict[str, o
     }
 
 
+def filter_closed_1h_bars(
+    df: pd.DataFrame,
+    now_utc: Optional[pd.Timestamp] = None,
+) -> pd.DataFrame:
+    """Keep strictly finalized/closed 1H bars only; strip Yahoo's trailing volume=0 delayed tick
+    and any currently forming unclosed bar so hourly signals never repaint or overcount held bars.
+
+    Preserves the latest live delayed quote metadata in df.attrs for accurate mark-to-market PnL
+    and intraday freshness diagnostics.
+    """
+    if df is None or df.empty:
+        return df
+
+    out = df.copy()
+    now_ts = pd.Timestamp.now(tz="UTC") if now_utc is None else pd.Timestamp(now_utc)
+    if now_ts.tzinfo is None:
+        now_ts = now_ts.tz_localize("UTC")
+
+    idx = out.index
+    if not isinstance(idx, pd.DatetimeIndex):
+        return out
+    idx_utc = idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")
+
+    raw_last_ts = idx_utc[-1]
+    live_px = float(out["close"].iloc[-1])
+    live_bjt = raw_last_ts.tz_convert("Asia/Shanghai").strftime("%Y-%m-%d %H:%M")
+
+    vol = out["volume"].fillna(0.0).astype(float) if "volume" in out.columns else pd.Series(1.0, index=out.index)
+    # 1) Strip Yahoo's non-bar delayed quote snapshot (e.g. 07:23:32 UTC, volume=0)
+    is_live_tick = (idx_utc.second != 0) | ((~idx_utc.minute.isin([0, 30])) & (vol.values <= 0.0))
+
+    # 2) Strip any still-forming 1H bar whose bar close (open + 1h) has not yet been reached
+    cutoff_utc = raw_last_ts if (now_ts - raw_last_ts) <= pd.Timedelta(minutes=45) else now_ts
+    is_closed = (idx_utc + pd.Timedelta(hours=1)) <= cutoff_utc
+
+    cleaned = out.loc[(~is_live_tick) & is_closed].copy()
+    if cleaned.empty:
+        cleaned = out.copy()
+
+    cleaned.attrs = dict(df.attrs)
+    cleaned.attrs["live_quote_price"] = live_px
+    cleaned.attrs["live_quote_ts_utc"] = raw_last_ts
+    cleaned.attrs["live_quote_time_bjt"] = live_bjt
+    return cleaned
+
+
 def load_all_market_data(
     use_cache: bool = True,
     hourly_ttl_sec: int = 900,
@@ -615,16 +661,24 @@ def load_all_market_data(
         )
 
     hourly_futures: Dict[str, pd.DataFrame] = {}
+    now_utc = pd.Timestamp.now(tz="UTC")
     for k in hourly_tickers:
+        raw_h_clean = filter_closed_1h_bars(hourly_raw[k], now_utc=now_utc)
+        prev_h_clean = filter_closed_1h_bars(hourly_cbt_prev[k], now_utc=now_utc)
+        curr_h_clean = filter_closed_1h_bars(hourly_cbt_curr[k], now_utc=now_utc)
         spliced_h = splice_and_roll_adjust_futures(
             root=k,
-            df_cont=hourly_raw[k],
-            df_prev_cbt=hourly_cbt_prev[k],
-            df_curr_cbt=hourly_cbt_curr[k],
+            df_cont=raw_h_clean,
+            df_prev_cbt=prev_h_clean,
+            df_curr_cbt=curr_h_clean,
             interval="1h",
             cash_yield=None,
             approx_duration=dur_ref[k],
         )
+        live_src = curr_h_clean if (curr_h_clean is not None and not curr_h_clean.empty) else raw_h_clean
+        spliced_h.attrs["live_quote_price"] = live_src.attrs.get("live_quote_price")
+        spliced_h.attrs["live_quote_ts_utc"] = live_src.attrs.get("live_quote_ts_utc")
+        spliced_h.attrs["live_quote_time_bjt"] = live_src.attrs.get("live_quote_time_bjt", "")
         spliced_h.attrs["from_stale_cache"] = bool(
             hourly_raw[k].attrs.get("from_stale_cache", False)
             or hourly_cbt_curr[k].attrs.get("from_stale_cache", False)
@@ -650,7 +704,8 @@ def check_intraday_data_freshness(hourly_futures: Dict[str, pd.DataFrame]) -> Di
 
     from_stale = bool(df_zn.attrs.get("from_stale_cache", False))
     now_utc = pd.Timestamp.now(tz="UTC")
-    last_ts = pd.Timestamp(df_zn.index[-1])
+    live_ts = df_zn.attrs.get("live_quote_ts_utc")
+    last_ts = pd.Timestamp(live_ts) if live_ts is not None else pd.Timestamp(df_zn.index[-1])
     if last_ts.tzinfo is None:
         last_ts = last_ts.tz_localize("UTC")
     age_min = max(0.0, (now_utc - last_ts).total_seconds() / 60.0)

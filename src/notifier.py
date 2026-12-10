@@ -98,6 +98,19 @@ def _post_json(url: str, payload: Dict[str, object]) -> bool:
         return False
 
 
+def _format_pnl_tag(gross: object, net: object) -> str:
+    if gross is None:
+        return ""
+    g = float(gross)
+    g_label = "浮盈" if g >= 0 else "浮亏"
+    g_str = f"+${g:.1f}" if g >= 0 else f"-${abs(g):.1f}"
+    if net is not None:
+        n = float(net)
+        n_str = f"+${n:.1f}" if n >= 0 else f"-${abs(n):.1f}"
+        return f"最新{g_label} {g_str} (扣费净 {n_str})"
+    return f"最新{g_label} {g_str}"
+
+
 def format_signal_digest(
     report: Dict[str, object],
     header_tag: str = "【美债期货实盘信号】",
@@ -113,9 +126,31 @@ def format_signal_digest(
         f"{header_tag}{report['generated_at_bjt']} (BJT)",
         f"美债曲线({ys.get('as_of_bjt') or ys.get('as_of_date', '')}): 2Y={ys.get('nom_2y')}% | 5Y={ys.get('nom_5y')}% | 10Y={ys.get('nom_10y')}% | 30Y={ys.get('nom_30y')}%",
         f"1) 1H技术({s1['contract']}): {s1['action_cn']} | 现价 {s1['price_dual']} | 止损 {s1['stop_loss_dual']}",
-        f"2) 曲线中性({s2['pair_label']}): {s2['action_cn']} | Z={s2['zscore']:+.2f} | 预计回归 {s2['expected_reversion_days']} 天",
-        f"3) 基本面({s3['contract']}): {s3['action_cn']} | 宏观得分 {s3['macro_score']:+.2f} | 新闻 {news['aggregate_score']:+.2f} ({news['regime_cn']})",
     ]
+    if int(s1.get("position", 0)) != 0 and s1.get("entry_price_dual"):
+        pnl_s1 = _format_pnl_tag(s1.get("unrealized_gross_usd"), s1.get("unrealized_net_usd"))
+        lines.append(
+            f"   └ 持仓追踪: 建仓 {s1.get('entry_time_short', '')} @ {s1['entry_price_dual']} | {pnl_s1} | 已持{s1.get('held_hours', 0)}h"
+        )
+
+    lines.append(
+        f"2) 曲线中性({s2['pair_label']}): {s2['action_cn']} | Z={s2['zscore']:+.2f} | 预计回归 {s2['expected_reversion_days']} 天"
+    )
+    if int(s2.get("position", 0)) != 0 and s2.get("entry_price_desc"):
+        pnl_s2 = _format_pnl_tag(s2.get("unrealized_gross_usd"), s2.get("unrealized_net_usd"))
+        lines.append(
+            f"   └ 持仓追踪: 建仓 {s2.get('entry_time_short', '')} @ {s2['entry_price_desc']} | {pnl_s2} | 已持{s2.get('held_days', 0)}天"
+        )
+
+    s3_px = f" | 现价 {s3['price_dual']}" if s3.get("price_dual") else ""
+    lines.append(
+        f"3) 基本面({s3['contract']}): {s3['action_cn']}{s3_px} | 宏观得分 {s3['macro_score']:+.2f} | 新闻 {news['aggregate_score']:+.2f} ({news['regime_cn']})"
+    )
+    if int(s3.get("position", 0)) != 0 and s3.get("entry_price_dual"):
+        pnl_s3 = _format_pnl_tag(s3.get("unrealized_gross_usd"), s3.get("unrealized_net_usd"))
+        lines.append(
+            f"   └ 持仓追踪: 建仓 {s3.get('entry_time_short', '')} @ {s3['entry_price_dual']} | {pnl_s3} | 已持{s3.get('held_days', 0)}天"
+        )
     exit_notes: List[str] = []
     for k, s_obj, name in [("s1", s1, "策略一"), ("s2", s2, "策略二"), ("s3", s3, "策略三")]:
         if s_obj.get("just_exited") or (closed_keys and k in closed_keys):

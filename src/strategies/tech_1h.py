@@ -208,19 +208,27 @@ def backtest_tech_1h(
     is_rolls = ind["is_contract_roll"].values
     has_tz = ind.index.tz is not None
 
-    def _fmt_bjt_raw(ts_val) -> str:
-        if has_tz:
-            return ts_val.tz_convert("Asia/Shanghai").strftime("%Y-%m-%d %H:%M")
-        return str(ts_val)[:16]
-
-    def _fmt_bjt_label(ts_val) -> str:
-        return f"{_fmt_bjt_raw(ts_val)} BJT"
+    def _bar_close_info(ts_val) -> Dict[str, str]:
+        """Convert Yahoo 1H bar OPEN timestamp to domestic futures software CLOSE timestamp."""
+        open_bjt = ts_val.tz_convert("Asia/Shanghai") if has_tz else pd.Timestamp(ts_val)
+        close_bjt = open_bjt + pd.Timedelta(hours=1)
+        close_raw = close_bjt.strftime("%Y-%m-%d %H:%M")
+        close_short = close_bjt.strftime("%m-%d %H:%M")
+        bar_span = f"{open_bjt.strftime('%H:%M')}-{close_bjt.strftime('%H:%M')} K线"
+        return {
+            "close_raw": close_raw,
+            "close_short": close_short,
+            "close_label": f"{close_raw} BJT ({bar_span})",
+            "bar_span": bar_span,
+        }
 
     pos = 0
     entry_idx = -1
     entry_z_val = 0.0
     entry_bjt_raw = ""
+    entry_bjt_short = ""
     entry_bjt_label = ""
+    entry_raw_px = np.nan
     entry_contract = ""
     roll_cost_accum = 0.0
     roll_notes: List[str] = []
@@ -333,7 +341,7 @@ def backtest_tech_1h(
         if pos != 0 and new_pos == pos and bool(is_rolls[t]):
             prev_c = str(contracts[t - 1])
             curr_c = str(contracts[t])
-            roll_dt = _fmt_bjt_label(ind.index[t])
+            roll_dt = _bar_close_info(ind.index[t])["close_label"]
             costs[t] += roll_fee_unit
             roll_cost_accum += roll_fee_unit
             roll_notes.append(f"{roll_dt} 移仓换月 {prev_c}→{curr_c} (扣展期费${roll_fee_unit:.1f})")
@@ -342,13 +350,14 @@ def backtest_tech_1h(
 
         if new_pos != pos:
             costs[t] += abs(new_pos - pos) * half_rt_cost
+            t_bjt = _bar_close_info(ind.index[t])
             if pos != 0:
                 c_exit = str(contracts[t])
                 net_trade_usd = round(
                     float(pnl_gross[entry_idx + 1 : t + 1].sum() - spec.round_trip_cost_usd * lots - roll_cost_accum), 2
                 )
-                exit_bjt_raw = _fmt_bjt_raw(ind.index[t])
-                exit_bjt_label = f"{exit_bjt_raw} BJT"
+                exit_bjt_raw = t_bjt["close_raw"]
+                exit_bjt_label = t_bjt["close_label"]
                 target_str = (
                     c_exit
                     if (c_exit == entry_contract or not entry_contract)
@@ -391,8 +400,10 @@ def backtest_tech_1h(
                 c_entry = str(contracts[t])
                 entry_idx = t
                 entry_z_val = float(bb_z[t])
-                entry_bjt_raw = _fmt_bjt_raw(ind.index[t])
-                entry_bjt_label = f"{entry_bjt_raw} BJT"
+                entry_bjt_raw = t_bjt["close_raw"]
+                entry_bjt_short = t_bjt["close_short"]
+                entry_bjt_label = t_bjt["close_label"]
+                entry_raw_px = float(raw_closes[t])
                 entry_contract = c_entry
                 roll_cost_accum = 0.0
                 roll_notes = []
@@ -412,9 +423,12 @@ def backtest_tech_1h(
                         "strategy_label": f"策略一(1H {c_entry})",
                         "target": c_entry,
                         "time_bjt": entry_bjt_label,
+                        "time_short_bjt": entry_bjt_short,
                         "sort_ts": entry_bjt_raw,
                         "direction_cn": "建仓做多" if new_pos == 1 else "建仓做空",
-                        "price_desc": f"{c_entry} {format_price_dual(float(raw_closes[t]), cfg.symbol)}",
+                        "price_desc": f"{c_entry} {format_price_dual(entry_raw_px, cfg.symbol)}",
+                        "entry_price": round(entry_raw_px, 4),
+                        "entry_price_dual": format_price_dual(entry_raw_px, cfg.symbol),
                         "reason_cn": entry_reason,
                         "status_cn": "当前持仓中",
                         "held_days": 0,
@@ -423,6 +437,7 @@ def backtest_tech_1h(
                 )
             else:
                 entry_contract = ""
+                entry_raw_px = np.nan
                 roll_cost_accum = 0.0
                 roll_notes = []
                 stop_px = np.nan
@@ -437,8 +452,24 @@ def backtest_tech_1h(
                 stop_levels[t] = stop_px
                 target_levels[t] = c + 2.0 * cfg.param_b * a if pos == 1 else c - 2.0 * cfg.param_b * a
 
+    open_position: Dict[str, object] | None = None
     if pos != 0 and entry_events:
-        entry_events[-1]["held_bars"] = (n - 1) - entry_idx
+        held_bars_now = (n - 1) - entry_idx
+        entry_events[-1]["held_bars"] = held_bars_now
+        closed_gross_usd = float(pnl_gross[entry_idx + 1 :].sum())
+        open_position = {
+            "entry_idx": entry_idx,
+            "entry_contract": entry_contract,
+            "entry_time_bjt": entry_bjt_label,
+            "entry_time_short": entry_bjt_short,
+            "entry_price": round(float(entry_raw_px), 4),
+            "entry_price_dual": format_price_dual(float(entry_raw_px), cfg.symbol),
+            "held_bars": held_bars_now,
+            "lots": lots,
+            "closed_gross_usd": round(closed_gross_usd, 2),
+            "roll_cost_accum": round(roll_cost_accum, 2),
+            "rt_cost_usd": round(spec.round_trip_cost_usd * lots, 2),
+        }
 
     net_pnl = pnl_gross - costs
     res_df = pd.DataFrame(
@@ -509,6 +540,9 @@ def backtest_tech_1h(
         "trades": trade_log,
         "entry_events": entry_events,
         "exit_events": exit_events,
+        "open_position": open_position,
+        "live_quote_price": df_1h.attrs.get("live_quote_price"),
+        "live_quote_time_bjt": df_1h.attrs.get("live_quote_time_bjt", ""),
         "metrics_all": _metrics(df_active, trade_log),
         "metrics_is": _metrics(df_is, trades_is) if len(df_is) > 50 else {},
         "metrics_oos": _metrics(df_oos, trades_oos) if len(df_oos) > 50 else {},
@@ -595,8 +629,38 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
             badge_class = "FLAT"
             action_cn = f"空仓观望 (等待 |BB_Z| >= {cfg.param_a:.1f} 触发)"
 
-    if pos != 0 and last_entry:
-        lifecycle_cn = f"首次触发: {last_entry['time_bjt']} @ {last_entry['price_desc']} (已持仓 {last_entry.get('held_bars', 0)}h / 上限48h)"
+    open_pos = bt_result.get("open_position")
+    live_mark_raw = bt_result.get("live_quote_price")
+    mark_px = float(live_mark_raw) if (live_mark_raw is not None and np.isfinite(float(live_mark_raw))) else raw_px
+    mark_time_bjt = str(bt_result.get("live_quote_time_bjt") or "")
+    mark_px_dual = format_price_dual(mark_px, cfg.symbol)
+
+    entry_time_bjt = ""
+    entry_time_short = ""
+    entry_price = None
+    entry_price_dual = ""
+    held_hours = 0
+    unrealized_gross_usd = None
+    unrealized_net_usd = None
+
+    if pos != 0 and open_pos:
+        entry_time_bjt = str(open_pos["entry_time_bjt"])
+        entry_time_short = str(open_pos["entry_time_short"])
+        entry_price = float(open_pos["entry_price"])
+        entry_price_dual = str(open_pos["entry_price_dual"])
+        held_hours = int(open_pos["held_bars"])
+        lots_open = int(open_pos.get("lots", 1))
+        intraday_delta = pos * (mark_px - raw_px) * spec.multiplier_usd * lots_open
+        unrealized_gross_usd = round(float(open_pos["closed_gross_usd"]) + intraday_delta, 2)
+        unrealized_net_usd = round(
+            unrealized_gross_usd - float(open_pos["rt_cost_usd"]) - float(open_pos["roll_cost_accum"]), 2
+        )
+        pnl_word = "浮盈" if unrealized_gross_usd >= 0 else "浮亏"
+        pnl_disp = f"{pnl_word} {unrealized_gross_usd:+.1f} USD (扣费净 {unrealized_net_usd:+.1f} USD)"
+        lifecycle_cn = (
+            f"首次触发: {entry_time_bjt} @ {open_pos['entry_contract']} {entry_price_dual} "
+            f"(已持仓 {held_hours}h / 上限48h | 最新{pnl_disp})"
+        )
         abs_z = abs(float(last["bb_z"]))
         if abs_z >= 1.5:
             catchup_advice_cn = "✅ 仍处有效偏离区(|BB_Z|>=1.5)，早起未建仓者可轻仓补入"
@@ -616,11 +680,16 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
             else f"当前空仓待命，等待 |BB_Z| >= {cfg.param_a:.1f} 触发新信号"
         )
 
-    bar_bjt = (
-        f"{df.index[-1].tz_convert('Asia/Shanghai').strftime('%Y-%m-%d %H:%M')} BJT"
+    last_open_bjt = (
+        df.index[-1].tz_convert("Asia/Shanghai")
         if df.index.tz is not None
-        else f"{str(df.index[-1])[:16]} BJT"
+        else pd.Timestamp(df.index[-1])
     )
+    last_close_bjt = last_open_bjt + pd.Timedelta(hours=1)
+    bar_span = f"{last_open_bjt.strftime('%H:%M')}-{last_close_bjt.strftime('%H:%M')} K线"
+    bar_bjt = f"{last_close_bjt.strftime('%Y-%m-%d %H:%M')} BJT ({bar_span})"
+    if mark_time_bjt:
+        bar_bjt += f" · 最新价 {mark_time_bjt[-5:]} BJT"
 
     return {
         "strategy_name": cfg.name,
@@ -632,9 +701,19 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
         "just_exited": just_exited,
         "position": pos,
         "action_cn": action_cn,
-        "price": round(raw_px, 4),
-        "price_32nds": decimal_to_cbots_32nds(raw_px, cfg.symbol),
-        "price_dual": format_price_dual(raw_px, cfg.symbol),
+        "price": round(mark_px, 4),
+        "price_32nds": decimal_to_cbots_32nds(mark_px, cfg.symbol),
+        "price_dual": mark_px_dual,
+        "closed_bar_price": round(raw_px, 4),
+        "closed_bar_price_dual": format_price_dual(raw_px, cfg.symbol),
+        "mark_time_bjt": mark_time_bjt,
+        "entry_time_bjt": entry_time_bjt,
+        "entry_time_short": entry_time_short,
+        "entry_price": entry_price,
+        "entry_price_dual": entry_price_dual,
+        "held_hours": held_hours,
+        "unrealized_gross_usd": unrealized_gross_usd,
+        "unrealized_net_usd": unrealized_net_usd,
         "stop_loss": round(sl_live, 4),
         "stop_loss_dual": format_price_dual(sl_live, cfg.symbol),
         "take_profit": round(tp_live, 4),
