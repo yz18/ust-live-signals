@@ -27,6 +27,7 @@ notifications:
   windows_beep: true
   push_on_signal_change_only: true
   push_hourly_heartbeat: true
+  local_dashboard_push_webhooks: false  # 本地打开127.0.0.1:8765看板仅本地弹窗响铃，飞书统一由云端单脑推送防冲突
   cloud_dashboard_url: "https://yz18.github.io/ust-live-signals/"
 
   # Optional: Paste your zero-cost webhook/token below (or put in config.local.yaml / GitHub Secrets)

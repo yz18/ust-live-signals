@@ -204,8 +204,9 @@ function renderTradeHistory(d) {
 function render(d) {
   latestPayload = d;
   const ys = d.yield_snapshot || {};
+  const staleWarn = (d.data_freshness && d.data_freshness.is_stale) ? `⚠️ [${d.data_freshness.reason_cn}] ` : "";
   document.getElementById("metaLine").innerText =
-    `全站统一北京时间: ${d.generated_at_bjt} BJT | 官方收益率(${ys.as_of_bjt || ys.as_of_date || ""}): 2Y=${ys.nom_2y}% 5Y=${ys.nom_5y}% 10Y=${ys.nom_10y}% (实际${ys.real_10y}%) 30Y=${ys.nom_30y}% | ${d.active_contract_note}`;
+    `${staleWarn}全站统一北京时间: ${d.generated_at_bjt} BJT | 官方收益率(${ys.as_of_bjt || ys.as_of_date || ""}): 2Y=${ys.nom_2y}% 5Y=${ys.nom_5y}% 10Y=${ys.nom_10y}% (实际${ys.real_10y}%) 30Y=${ys.nom_30y}% | ${d.active_contract_note}`;
 
   const s1 = d.strategy_1, s2 = d.strategy_2, s3 = d.strategy_3;
   document.getElementById("cards").innerHTML = `

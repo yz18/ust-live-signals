@@ -124,10 +124,12 @@ def generate_live_report(use_cache: bool = False) -> Dict[str, object]:
     )[:5]
 
     roll_info = get_roll_schedule_info()
+    freshness = mkt.get("freshness", {"is_stale": False, "latest_1h_age_min": 0.0, "reason_cn": ""})
     report = {
         "generated_at_bjt": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S"),
         "active_contract_note": roll_info["roll_banner_cn"],
         "roll_schedule": roll_info,
+        "data_freshness": freshness,
         "yield_snapshot": yield_snapshot,
         "strategy_1": s1_sig,
         "strategy_2": s2_sig,
@@ -144,41 +146,42 @@ def generate_live_report(use_cache: bool = False) -> Dict[str, object]:
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    csv_path = LOGS_DIR / "signal_history.csv"
-    write_header = not csv_path.exists()
-    with csv_path.open("a", newline="", encoding="utf-8-sig") as f:
-        w = csv.writer(f)
-        if write_header:
+    if not freshness.get("is_stale", False):
+        csv_path = LOGS_DIR / "signal_history.csv"
+        write_header = not csv_path.exists()
+        with csv_path.open("a", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f)
+            if write_header:
+                w.writerow(
+                    [
+                        "generated_at_bjt",
+                        "s1_contract",
+                        "s1_signal",
+                        "s1_price",
+                        "s2_pair",
+                        "s2_signal",
+                        "s2_zscore",
+                        "s3_contract",
+                        "s3_signal",
+                        "s3_macro_score",
+                        "news_score",
+                    ]
+                )
             w.writerow(
                 [
-                    "generated_at_bjt",
-                    "s1_contract",
-                    "s1_signal",
-                    "s1_price",
-                    "s2_pair",
-                    "s2_signal",
-                    "s2_zscore",
-                    "s3_contract",
-                    "s3_signal",
-                    "s3_macro_score",
-                    "news_score",
+                    report["generated_at_bjt"],
+                    s1_sig["contract"],
+                    s1_sig["signal"],
+                    s1_sig["price"],
+                    s2_sig["pair_id"],
+                    s2_sig["signal"],
+                    s2_sig["zscore"],
+                    s3_sig["contract"],
+                    s3_sig["signal"],
+                    s3_sig["macro_score"],
+                    news_info["aggregate_score"],
                 ]
             )
-        w.writerow(
-            [
-                report["generated_at_bjt"],
-                s1_sig["contract"],
-                s1_sig["signal"],
-                s1_sig["price"],
-                s2_sig["pair_id"],
-                s2_sig["signal"],
-                s2_sig["zscore"],
-                s3_sig["contract"],
-                s3_sig["signal"],
-                s3_sig["macro_score"],
-                news_info["aggregate_score"],
-            ]
-        )
 
     return report
 

@@ -71,7 +71,15 @@ def _ensure_latest_report(force_refresh: bool = False) -> Dict[str, object]:
         _REFRESHING = True
         try:
             report = generate_live_report(use_cache=False)
-            dispatch_notifications(report, load_config(), force_popup=False, disable_popup=False)
+            cfg = load_config()
+            disable_webhooks = not bool((cfg.get("notifications") or {}).get("local_dashboard_push_webhooks", False))
+            dispatch_notifications(
+                report,
+                cfg,
+                force_popup=False,
+                disable_popup=False,
+                disable_webhooks=disable_webhooks,
+            )
             report["is_refreshing"] = False
             return report
         finally:
@@ -253,8 +261,9 @@ function render(d) {
   latestPayload = d;
   const ys = d.yield_snapshot || {};
   const syncNote = d.is_refreshing ? " [后台正在同步最新行情...]" : "";
+  const staleWarn = (d.data_freshness && d.data_freshness.is_stale) ? `⚠️ [${d.data_freshness.reason_cn}] ` : "";
   document.getElementById("metaLine").innerText =
-    `全站统一北京时间: ${d.generated_at_bjt} BJT${syncNote} | 官方收益率(${ys.as_of_bjt || ys.as_of_date || ""}): 2Y=${ys.nom_2y}% 5Y=${ys.nom_5y}% 10Y=${ys.nom_10y}% (实际${ys.real_10y}%) 30Y=${ys.nom_30y}% | ${d.active_contract_note}`;
+    `${staleWarn}全站统一北京时间: ${d.generated_at_bjt} BJT${syncNote} | 官方收益率(${ys.as_of_bjt || ys.as_of_date || ""}): 2Y=${ys.nom_2y}% 5Y=${ys.nom_5y}% 10Y=${ys.nom_10y}% (实际${ys.real_10y}%) 30Y=${ys.nom_30y}% | ${d.active_contract_note}`;
 
   const s1 = d.strategy_1, s2 = d.strategy_2, s3 = d.strategy_3;
   const sigKey = `${s1.signal}|${s2.signal}|${s3.signal}`;

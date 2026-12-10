@@ -50,6 +50,7 @@ def fetch_yahoo_chart(
         if age <= cache_ttl_sec:
             df = pd.read_csv(cache_file, index_col=0, parse_dates=True)
             if not df.empty:
+                df.attrs["from_stale_cache"] = False
                 return df
 
     enc_ticker = urllib.parse.quote(ticker, safe="")
@@ -57,7 +58,7 @@ def fetch_yahoo_chart(
     last_err: Optional[Exception] = None
     data = None
 
-    for attempt in range(3):
+    for attempt in range(4):
         host = hosts[attempt % len(hosts)]
         url = f"https://{host}/v8/finance/chart/{enc_ticker}?interval={interval}&range={range_str}"
         try:
@@ -70,11 +71,13 @@ def fetch_yahoo_chart(
                 break
         except Exception as exc:
             last_err = exc
-            time.sleep(0.8 * (attempt + 1))
+            time.sleep(1.2 * (attempt + 1))
 
     if data is None:
         if cache_file.exists():
-            return pd.read_csv(cache_file, index_col=0, parse_dates=True)
+            df_fb = pd.read_csv(cache_file, index_col=0, parse_dates=True)
+            df_fb.attrs["from_stale_cache"] = True
+            return df_fb
         raise RuntimeError(f"Failed to fetch Yahoo chart for {ticker}: {last_err}")
 
     timestamps = data.get("timestamp", [])
@@ -105,6 +108,7 @@ def fetch_yahoo_chart(
         df["bjt_time"] = df.index.tz_convert("Asia/Shanghai").strftime("%Y-%m-%d %H:%M")
 
     df.to_csv(cache_file)
+    df.attrs["from_stale_cache"] = False
     return df
 
 
@@ -612,7 +616,7 @@ def load_all_market_data(
 
     hourly_futures: Dict[str, pd.DataFrame] = {}
     for k in hourly_tickers:
-        hourly_futures[k] = splice_and_roll_adjust_futures(
+        spliced_h = splice_and_roll_adjust_futures(
             root=k,
             df_cont=hourly_raw[k],
             df_prev_cbt=hourly_cbt_prev[k],
@@ -621,10 +625,53 @@ def load_all_market_data(
             cash_yield=None,
             approx_duration=dur_ref[k],
         )
+        spliced_h.attrs["from_stale_cache"] = bool(
+            hourly_raw[k].attrs.get("from_stale_cache", False)
+            or hourly_cbt_curr[k].attrs.get("from_stale_cache", False)
+        )
+        hourly_futures[k] = spliced_h
+
+    freshness = check_intraday_data_freshness(hourly_futures)
 
     return {
         "treasury_gov": treasury_gov,
         "daily_raw": daily_raw,
         "daily_futures": daily_futures,
         "hourly_futures": hourly_futures,
+        "freshness": freshness,
     }
+
+
+def check_intraday_data_freshness(hourly_futures: Dict[str, pd.DataFrame]) -> Dict[str, object]:
+    """Detect whether 1H futures data fell back to expired sleep-wake cache during active Globex hours."""
+    df_zn = hourly_futures.get("ZN")
+    if df_zn is None or df_zn.empty:
+        return {"is_stale": True, "latest_1h_age_min": 9999.0, "reason_cn": "未获取到1H行情"}
+
+    from_stale = bool(df_zn.attrs.get("from_stale_cache", False))
+    now_utc = pd.Timestamp.now(tz="UTC")
+    last_ts = pd.Timestamp(df_zn.index[-1])
+    if last_ts.tzinfo is None:
+        last_ts = last_ts.tz_localize("UTC")
+    age_min = max(0.0, (now_utc - last_ts).total_seconds() / 60.0)
+
+    now_ny = now_utc.tz_convert("America/New_York")
+    wd, hr, mn = now_ny.weekday(), now_ny.hour, now_ny.minute
+    if wd == 5:
+        globex_open = False
+    elif wd == 6 and (hr < 18 or (hr == 18 and mn < 15)):
+        globex_open = False
+    elif wd == 4 and hr >= 17:
+        globex_open = False
+    elif hr == 17 or (hr == 18 and mn < 15):
+        globex_open = False
+    else:
+        globex_open = True
+
+    is_stale = from_stale or (globex_open and age_min > 150.0)
+    reason_cn = (
+        f"期货1H最新K线滞后 {age_min:.0f} 分钟（网络唤醒超时回退旧缓存），已拦截错误告警"
+        if is_stale
+        else ""
+    )
+    return {"is_stale": is_stale, "latest_1h_age_min": round(age_min, 1), "reason_cn": reason_cn}

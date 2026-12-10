@@ -5,9 +5,8 @@ on:
     branches:
       - main
   schedule:
-    # Runs 24/7 at :11 (primary) and :38 (fallback/mid-hour refresh) UTC -> matches BJT;
-    # Feishu heartbeat deduplication ensures at most 1 routine broadcast per hour while flips fire immediately.
-    - cron: '11,38 * * * *'
+    # Runs 24/7 at off-peak :17 past every hour UTC -> matches BJT; avoids sub-hourly free-tier throttling.
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       force_push:

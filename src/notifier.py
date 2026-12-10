@@ -144,8 +144,17 @@ def dispatch_notifications(
     disable_popup: bool = False,
     cloud_mode: bool = False,
     force_push: bool = False,
+    disable_webhooks: bool = False,
 ) -> Dict[str, object]:
     notif_cfg = cfg.get("notifications", {}) or {}
+    is_stale = bool((report.get("data_freshness") or {}).get("is_stale", False))
+    if is_stale and not force_push:
+        return {
+            "changed_keys": [],
+            "sent_channels": [],
+            "digest": format_signal_digest(report),
+            "skipped_stale": True,
+        }
     curr_state = {
         "s1": str(report["strategy_1"]["signal"]),
         "s2": str(report["strategy_2"]["signal"]),
@@ -220,58 +229,60 @@ def dispatch_notifications(
             )
             sent_channels.append("windows_toast")
 
-        feishu_url = _env_or_cfg("FEISHU_WEBHOOK_URL", notif_cfg, "feishu_webhook_url")
-        if feishu_url and _post_json(feishu_url, {"msg_type": "text", "content": {"text": digest}}):
-            sent_channels.append("feishu")
+        if not disable_webhooks:
+            feishu_url = _env_or_cfg("FEISHU_WEBHOOK_URL", notif_cfg, "feishu_webhook_url")
+            if feishu_url and _post_json(feishu_url, {"msg_type": "text", "content": {"text": digest}}):
+                sent_channels.append("feishu")
 
-        wecom_url = _env_or_cfg("WECOM_WEBHOOK_URL", notif_cfg, "wecom_webhook_url")
-        if wecom_url and _post_json(wecom_url, {"msgtype": "text", "text": {"content": digest}}):
-            sent_channels.append("wecom")
+            wecom_url = _env_or_cfg("WECOM_WEBHOOK_URL", notif_cfg, "wecom_webhook_url")
+            if wecom_url and _post_json(wecom_url, {"msgtype": "text", "text": {"content": digest}}):
+                sent_channels.append("wecom")
 
-        ding_url = _env_or_cfg("DINGTALK_WEBHOOK_URL", notif_cfg, "dingtalk_webhook_url")
-        if ding_url and _post_json(ding_url, {"msgtype": "text", "text": {"content": digest}}):
-            sent_channels.append("dingtalk")
+            ding_url = _env_or_cfg("DINGTALK_WEBHOOK_URL", notif_cfg, "dingtalk_webhook_url")
+            if ding_url and _post_json(ding_url, {"msgtype": "text", "text": {"content": digest}}):
+                sent_channels.append("dingtalk")
 
-        pushplus_token = _env_or_cfg("PUSHPLUS_TOKEN", notif_cfg, "pushplus_token")
-        if pushplus_token and _post_json(
-            "https://www.pushplus.plus/send",
-            {"token": pushplus_token, "title": title, "content": digest, "template": "txt"},
-        ):
-            sent_channels.append("pushplus")
+            pushplus_token = _env_or_cfg("PUSHPLUS_TOKEN", notif_cfg, "pushplus_token")
+            if pushplus_token and _post_json(
+                "https://www.pushplus.plus/send",
+                {"token": pushplus_token, "title": title, "content": digest, "template": "txt"},
+            ):
+                sent_channels.append("pushplus")
 
-        serverchan_key = _env_or_cfg("SERVERCHAN_KEY", notif_cfg, "serverchan_key")
-        if serverchan_key and _post_json(
-            f"https://sctapi.ftqq.com/{serverchan_key}.send",
-            {"title": title, "desp": digest.replace("\n", "\n\n")},
-        ):
-            sent_channels.append("serverchan")
+            serverchan_key = _env_or_cfg("SERVERCHAN_KEY", notif_cfg, "serverchan_key")
+            if serverchan_key and _post_json(
+                f"https://sctapi.ftqq.com/{serverchan_key}.send",
+                {"title": title, "desp": digest.replace("\n", "\n\n")},
+            ):
+                sent_channels.append("serverchan")
 
-        bark_url = _env_or_cfg("BARK_URL", notif_cfg, "bark_url")
-        if bark_url:
-            if _post_json(bark_url.rstrip("/"), {"title": title, "body": digest, "group": "美债期货实盘"}):
-                sent_channels.append("bark")
+            bark_url = _env_or_cfg("BARK_URL", notif_cfg, "bark_url")
+            if bark_url:
+                if _post_json(bark_url.rstrip("/"), {"title": title, "body": digest, "group": "美债期货实盘"}):
+                    sent_channels.append("bark")
 
-        email_cfg = notif_cfg.get("email", {}) or {}
-        smtp_host = _env_or_cfg("EMAIL_SMTP_HOST", email_cfg, "smtp_host")
-        smtp_port = int(_env_or_cfg("EMAIL_SMTP_PORT", email_cfg, "smtp_port") or 465)
-        sender = _env_or_cfg("EMAIL_SENDER", email_cfg, "sender")
-        password = _env_or_cfg("EMAIL_PASSWORD", email_cfg, "password")
-        recipient = _env_or_cfg("EMAIL_RECIPIENT", email_cfg, "recipient") or sender
-        email_enabled = bool(email_cfg.get("enabled", False)) or (bool(sender) and bool(password) and bool(smtp_host))
-        if email_enabled and smtp_host and sender and password and recipient:
-            try:
-                msg = MIMEText(digest, "plain", "utf-8")
-                msg["Subject"] = title
-                msg["From"] = sender
-                msg["To"] = recipient
-                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10) as srv:
-                    srv.login(sender, password)
-                    srv.send_message(msg)
-                sent_channels.append("email")
-            except Exception:
-                pass
+            email_cfg = notif_cfg.get("email", {}) or {}
+            smtp_host = _env_or_cfg("EMAIL_SMTP_HOST", email_cfg, "smtp_host")
+            smtp_port = int(_env_or_cfg("EMAIL_SMTP_PORT", email_cfg, "smtp_port") or 465)
+            sender = _env_or_cfg("EMAIL_SENDER", email_cfg, "sender")
+            password = _env_or_cfg("EMAIL_PASSWORD", email_cfg, "password")
+            recipient = _env_or_cfg("EMAIL_RECIPIENT", email_cfg, "recipient") or sender
+            email_enabled = bool(email_cfg.get("enabled", False)) or (bool(sender) and bool(password) and bool(smtp_host))
+            if email_enabled and smtp_host and sender and password and recipient:
+                try:
+                    msg = MIMEText(digest, "plain", "utf-8")
+                    msg["Subject"] = title
+                    msg["From"] = sender
+                    msg["To"] = recipient
+                    with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10) as srv:
+                        srv.login(sender, password)
+                        srv.send_message(msg)
+                    sent_channels.append("email")
+                except Exception:
+                    pass
 
-    new_hb_hour = current_hour_key if (should_send and sent_channels) else last_hb_hour
+    remote_sent = any(ch != "windows_toast" for ch in sent_channels)
+    new_hb_hour = current_hour_key if (should_send and sent_channels and (disable_webhooks or remote_sent)) else last_hb_hour
     state_to_save = dict(curr_state)
     if new_hb_hour:
         state_to_save["_last_heartbeat_hour"] = new_hb_hour
