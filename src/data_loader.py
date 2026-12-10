@@ -526,6 +526,7 @@ def load_all_market_data(
         "ZT": "ZT=F",
         "ZF": "ZF=F",
         "ZN": "ZN=F",
+        "TN": "TN=F",
         "ZB": "ZB=F",
         "IRX": "^IRX",
         "FVX": "^FVX",
@@ -592,7 +593,7 @@ def load_all_market_data(
                 use_cache=use_cache,
                 cache_ttl_sec=daily_ttl_sec * 4,
             )
-            for k in ("ZT", "ZF", "ZN", "ZB")
+            for k in ("ZT", "ZF", "ZN", "TN", "ZB")
         }
         f_d_curr = {
             k: ex.submit(
@@ -603,7 +604,7 @@ def load_all_market_data(
                 use_cache=use_cache,
                 cache_ttl_sec=daily_ttl_sec,
             )
-            for k in ("ZT", "ZF", "ZN", "ZB")
+            for k in ("ZT", "ZF", "ZN", "TN", "ZB")
         }
         f_h_prev = {
             k: ex.submit(
@@ -633,9 +634,10 @@ def load_all_market_data(
             daily_raw[k] = fut.result()
         for k, fut in f_hourly.items():
             hourly_raw[k] = fut.result()
-        for k in ("ZT", "ZF", "ZN", "ZB"):
+        for k in ("ZT", "ZF", "ZN", "TN", "ZB"):
             daily_cbt_prev[k] = f_d_prev[k].result()
             daily_cbt_curr[k] = f_d_curr[k].result()
+        for k in ("ZT", "ZF", "ZN", "ZB"):
             hourly_cbt_prev[k] = f_h_prev[k].result()
             hourly_cbt_curr[k] = f_h_curr[k].result()
 
@@ -644,12 +646,13 @@ def load_all_market_data(
         "ZT": treasury_gov["nom_2y"] if "nom_2y" in treasury_gov else None,
         "ZF": treasury_gov["nom_5y"] if "nom_5y" in treasury_gov else daily_raw["FVX"]["close"],
         "ZN": treasury_gov["nom_10y"] if "nom_10y" in treasury_gov else daily_raw["TNX"]["close"],
+        "TN": treasury_gov["nom_10y"] if "nom_10y" in treasury_gov else daily_raw["TNX"]["close"],
         "ZB": treasury_gov["nom_30y"] if "nom_30y" in treasury_gov else daily_raw["TYX"]["close"],
     }
-    dur_ref = {"ZT": 1.85, "ZF": 4.35, "ZN": 7.0, "ZB": 16.5}
+    dur_ref = {"ZT": 1.85, "ZF": 4.35, "ZN": 7.0, "TN": 8.5, "ZB": 16.5}
 
     daily_futures: Dict[str, pd.DataFrame] = {}
-    for k in ["ZT", "ZF", "ZN", "ZB"]:
+    for k in ["ZT", "ZF", "ZN", "TN", "ZB"]:
         daily_futures[k] = splice_and_roll_adjust_futures(
             root=k,
             df_cont=daily_raw[k],

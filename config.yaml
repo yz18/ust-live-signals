@@ -9,8 +9,8 @@ strategy_1_tech_1h:
   lots: 1
 
 strategy_2_curve_neutral:
-  pair: "FITE_5s10s"      # Will be confirmed/selected by Event Study & Backtest
-  # Supported integer ratios: 3 ZF : 2 ZN (FITE) or 2 ZN : 1 ZB (NOB)
+  pair: "MACRO_MR_FOU_5sU10"  # 2 ZF : 1 TN (5Y vs Ultra 10Y) 2Y-Policy-Aligned Pullback MR (DV01-neutral)
+  # True DV01-neutral ratio: 2 ZF : 1 TN (~3.7% net parallel DV01 residual)
 
 strategy_3_macro_fundamental:
   symbol: "ZN"            # ZNH27 (10Y T-Note March 2027)

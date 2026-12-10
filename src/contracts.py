@@ -151,7 +151,7 @@ def get_roll_schedule_info(dt_val=None) -> Dict[str, object]:
     chain = get_recent_cbt_chain(dt_val)
     bdays_to_next = _count_us_bdays(d, chain["next_roll_out"])
     in_roll_window = bdays_to_next <= 3
-    active_contracts = {r: get_active_contract(r, dt_val) for r in ("ZT", "ZF", "ZN", "ZB")}
+    active_contracts = {r: get_active_contract(r, dt_val) for r in ("ZT", "ZF", "ZN", "TN", "ZB")}
     last_r = ny_date_to_bjt_settle(chain["curr_roll_in"])
     next_r = ny_date_to_bjt_settle(chain["next_roll_out"])
     next_fnd_str = chain["next_fnd"].strftime("%m-%d")
@@ -238,6 +238,19 @@ TREASURY_SPECS: Dict[str, FuturesSpec] = {
         round_trip_cost_usd=19.0,
         approx_duration_yrs=7.0,
         initial_margin_est_usd=2300.0,
+        subticks_per_32nd=2,
+    ),
+    "TN": FuturesSpec(
+        yahoo_ticker="TN=F",
+        root="TN",
+        active_contract=get_active_contract("TN"),
+        name_cn="超10年期美债期货",
+        multiplier_usd=1000.0,
+        tick_size=1.0 / 64.0,
+        tick_value_usd=15.625,
+        round_trip_cost_usd=22.0,
+        approx_duration_yrs=8.5,
+        initial_margin_est_usd=2800.0,
         subticks_per_32nd=2,
     ),
     "ZB": FuturesSpec(

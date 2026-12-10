@@ -133,8 +133,9 @@ def format_signal_digest(
             f"   └ 持仓追踪: 建仓 {s1.get('entry_time_short', '')} @ {s1['entry_price_dual']} | {pnl_s1} | 已持{s1.get('held_hours', 0)}h"
         )
 
+    s2_reg = f" | {s2['macro_regime_short_cn']}" if s2.get("macro_regime_short_cn") else ""
     lines.append(
-        f"2) 曲线中性({s2['pair_label']}): {s2['action_cn']} | Z={s2['zscore']:+.2f} | 预计回归 {s2['expected_reversion_days']} 天"
+        f"2) 曲线中性({s2['pair_label']}): {s2['action_cn']} | Z={s2['zscore']:+.2f}{s2_reg} | 预计回归 {s2['expected_reversion_days']} 天"
     )
     if int(s2.get("position", 0)) != 0 and s2.get("entry_price_desc"):
         pnl_s2 = _format_pnl_tag(s2.get("unrealized_gross_usd"), s2.get("unrealized_net_usd"))

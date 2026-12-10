@@ -155,9 +155,9 @@ def _render_static_html() -> str:
 
   <div class="charts">
     <div class="card"><h3>策略一: 1小时线技术回测净值</h3><img src="./charts/strategy1_1h_backtest.png" alt="Strategy 1"></div>
-    <div class="card"><h3>策略二: 曲线中性与事件研究法</h3><img src="./charts/strategy2_curve_event_study.png" alt="Strategy 2"></div>
+    <div class="card"><h3>策略二: 5sU10 顺2Y大势回调与事件研究法</h3><img src="./charts/strategy2_curve_event_study.png?v=macro_fou_v2" alt="Strategy 2"></div>
     <div class="card"><h3>策略三: 日度基本面公允价值模型</h3><img src="./charts/strategy3_macro_fundamental.png" alt="Strategy 3"></div>
-    <div class="card"><h3>三策略组合与1个月滚动盈亏分布</h3><img src="./charts/portfolio_1month_mandate.png" alt="Portfolio"></div>
+    <div class="card"><h3>三策略组合与1个月滚动盈亏分布</h3><img src="./charts/portfolio_1month_mandate.png?v=macro_fou_v2" alt="Portfolio"></div>
   </div>
 </div>
 
@@ -229,11 +229,12 @@ function render(d) {
       <div class="badge ${s2.badge_class || s2.signal}">${s2.action_cn}</div>
       <div class="kv">
         <div><strong>行情基准:</strong> ${s2.bar_time_bjt || ""}</div>
-        <div><strong>当前价差 Z-Score:</strong> ${s2.zscore > 0 ? "+" : ""}${s2.zscore} (入场阈值 ±${s2.entry_z})</div>
+        ${s2.macro_regime_cn ? `<div><strong>2Y政策风向:</strong> ${s2.macro_regime_cn}</div>` : ""}
+        <div><strong>当前价差 Z-Score:</strong> ${s2.zscore > 0 ? "+" : ""}${s2.zscore} (顺势入场阈值 ±${s2.entry_z})</div>
         <div><strong>Leg 1 (${s2.leg1_contract} x${s2.leg1_lots}):</strong> ${s2.leg1_price_dual}</div>
         <div><strong>Leg 2 (${s2.leg2_contract} x${s2.leg2_lots}):</strong> ${s2.leg2_price_dual}</div>
         <div><strong>止盈/止损边界:</strong> ${s2.spread_tp_sl_cn || ""}</div>
-        <div><strong>事件研究预期:</strong> 回归中位数 ${s2.expected_reversion_days} 天 | T+5胜率 ${s2.event_study_win_t5_pct}% | OU半衰期 ${s2.ou_half_life_days} 天</div>
+        <div><strong>事件研究预期:</strong> 回归中位数 ${s2.expected_reversion_days} 天 | ${s2.event_study_win_t13_pct ? `T+${s2.event_study_peak_day || 13}峰值胜率 ${s2.event_study_win_t13_pct}%` : `T+5胜率 ${s2.event_study_win_t5_pct}%`} | OU半衰期 ${s2.ou_half_life_days} 天</div>
       </div>
       <div class="advice-box">
         <div><strong>周期跟踪:</strong> ${s2.lifecycle_cn || ""}</div>
