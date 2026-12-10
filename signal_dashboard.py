@@ -479,7 +479,7 @@ function render(d) {
   if (feishuBox) {
     if (ls.feishu_digest) {
       feishuBox.style.display = "block";
-      feishuBox.innerText = "📨 最近一期云端飞书推送口径（权威对照）：\n" + ls.feishu_digest;
+      feishuBox.innerText = "📨 最近一期云端飞书推送口径（权威对照）：\\n" + ls.feishu_digest;
     } else {
       feishuBox.style.display = "none";
     }
@@ -570,11 +570,17 @@ async function fetchSignals() {
   if (isManualRefreshing) return;
   try {
     const res = await fetch("/api/signals?t=" + Date.now(), { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
     if (!isManualRefreshing) {
       render(data);
     }
-  } catch (e) {}
+  } catch (e) {
+    const ml = document.getElementById("metaLine");
+    if (ml && (!latestPayload)) {
+      ml.innerText = "加载信号失败 (" + (e && e.message ? e.message : e) + ")，请点击右上角「同步云端/飞书最新」重试。";
+    }
+  }
 }
 
 async function syncCloudNow() {
