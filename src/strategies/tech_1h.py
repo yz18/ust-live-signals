@@ -30,10 +30,15 @@ class Tech1HConfig:
     param_b: float
     min_hold_bars: int = 4
     active_bjt_only: bool = True
+    hard_stop_pts: float = 0.0  # Entry-anchored fixed broker hard stop in price points (0 = disabled)
 
 
 DEFAULT_CANDIDATES: List[Tech1HConfig] = [
     # Primary: 72-Hour (~3-Day) Bollinger Z-Score Mean Reversion on 10Y ZN
+    # Dual-layer risk protection:
+    #   1) Fixed entry-anchored broker hard stop: 0.875 pts = 28/32 (-$875/lot), immune to rolling-std drift
+    #   2) Dynamic 1H-close catastrophe stop: |BB_Z| >= 3.8 (guards rapid 1-3h macro spikes)
+    #   3) 48-hour max holding time stop
     Tech1HConfig(
         name="ZN_1H_Bollinger72_MeanRev",
         symbol="ZN",
@@ -42,9 +47,10 @@ DEFAULT_CANDIDATES: List[Tech1HConfig] = [
         slow_span=72,
         atr_span=24,
         param_a=2.2,   # Entry |Z| >= 2.2 (with < 3.5 outlier guard)
-        param_b=3.8,   # Catastrophe stop |Z| >= 3.8
+        param_b=3.8,   # Dynamic 1H-close catastrophe stop |Z| >= 3.8
         min_hold_bars=1,
         active_bjt_only=False,
+        hard_stop_pts=0.875,  # Exact 28/32 = -$875/lot fixed exchange stop order
     ),
     # Candidate 2: 72-Hour Bollinger Mean Reversion on 5Y ZF
     Tech1HConfig(
@@ -58,6 +64,7 @@ DEFAULT_CANDIDATES: List[Tech1HConfig] = [
         param_b=3.8,
         min_hold_bars=1,
         active_bjt_only=False,
+        hard_stop_pts=0.50,   # Exact 16/32 = -$500/lot fixed exchange stop order
     ),
     # Candidate 3: 120-Hour Bollinger Mean Reversion on 30Y ZB
     Tech1HConfig(
@@ -71,6 +78,7 @@ DEFAULT_CANDIDATES: List[Tech1HConfig] = [
         param_b=3.8,
         min_hold_bars=1,
         active_bjt_only=False,
+        hard_stop_pts=1.75,   # Exact 56/32 = -$1,750/lot fixed exchange stop order
     ),
     # Benchmark 4: Trend-Filtered Pullback
     Tech1HConfig(
@@ -137,6 +145,9 @@ def _compute_indicators(df: pd.DataFrame, cfg: Tech1HConfig) -> pd.DataFrame:
     spread_std = spread_fast.rolling(48, min_periods=20).std().replace(0, np.nan)
     pullback_z = (spread_fast / spread_std).fillna(0.0)
 
+    out["open"] = df["adj_open"].astype(float) if "adj_open" in df.columns else close
+    out["high"] = high
+    out["low"] = low
     out["close"] = close
     out["raw_close"] = df["raw_close"].astype(float)
     out["atr"] = atr.bfill()
@@ -182,6 +193,9 @@ def backtest_tech_1h(
     n = len(ind)
     warmup = max(cfg.slow_span + 2, 60)
 
+    opens = ind["open"].values
+    highs = ind["high"].values
+    lows = ind["low"].values
     closes = ind["close"].values
     atrs = ind["atr"].values
     ema_f = ind["ema_fast"].values
@@ -196,6 +210,8 @@ def backtest_tech_1h(
 
     positions = np.zeros(n, dtype=float)
     stop_levels = np.full(n, np.nan)
+    hard_stop_levels = np.full(n, np.nan)
+    dyn_stop_levels = np.full(n, np.nan)
     target_levels = np.full(n, np.nan)
     pnl_gross = np.zeros(n, dtype=float)
     costs = np.zeros(n, dtype=float)
@@ -234,13 +250,13 @@ def backtest_tech_1h(
     roll_notes: List[str] = []
     extreme_px = 0.0
     stop_px = np.nan
+    hard_stop_adj = np.nan
     half_rt_cost = 0.5 * spec.round_trip_cost_usd * lots
     roll_fee_unit = round(0.55 * spec.round_trip_cost_usd * lots, 2)
+    hard_stop_usd_val = round(cfg.hard_stop_pts * spec.multiplier_usd * lots, 0) if cfg.hard_stop_pts > 0 else 0.0
+    hard_stop_32nds_int = int(round(cfg.hard_stop_pts * 32)) if cfg.hard_stop_pts > 0 else 0
 
     for t in range(warmup, n):
-        if pos != 0:
-            pnl_gross[t] = pos * clean_diffs[t] * spec.multiplier_usd * lots
-
         c = closes[t]
         a = max(atrs[t], spec.tick_size * 4)
         can_enter = bool(active_sess[t]) if cfg.active_bjt_only else True
@@ -248,8 +264,40 @@ def backtest_tech_1h(
         new_pos = pos
         exit_type_cn = ""
         exit_reason_cn = ""
+        exit_fill_raw_px = float(raw_closes[t])
+        hard_stopped_this_bar = False
 
-        if cfg.mode == "bollinger_meanrev":
+        # Layer 1 Risk Protection: Intrabar Fixed Exchange Resting Stop-Loss Order
+        # Checked BEFORE bar-close PnL so fills strictly match broker resting stop orders
+        if (
+            pos != 0
+            and cfg.mode == "bollinger_meanrev"
+            and cfg.hard_stop_pts > 0
+            and np.isfinite(hard_stop_adj)
+        ):
+            breached = (pos == 1 and lows[t] <= hard_stop_adj) or (pos == -1 and highs[t] >= hard_stop_adj)
+            if breached:
+                prev_c = closes[t - 1]
+                is_clean = (not bool(is_rolls[t])) and abs(clean_diffs[t] - (c - prev_c)) < 0.05
+                if is_clean:
+                    fill_adj = min(opens[t], hard_stop_adj) if pos == 1 else max(opens[t], hard_stop_adj)
+                    pnl_gross[t] = pos * (fill_adj - prev_c) * spec.multiplier_usd * lots
+                    exit_fill_raw_px = float(raw_closes[t]) + float(fill_adj - c)
+                else:
+                    pnl_gross[t] = pos * clean_diffs[t] * spec.multiplier_usd * lots
+                    exit_fill_raw_px = float(raw_closes[t])
+                new_pos = 0
+                hard_stopped_this_bar = True
+                exit_type_cn = "固定硬止损"
+                exit_reason_cn = (
+                    f"触发入场固定硬止损单: 盘中触及 {format_price_dual(exit_fill_raw_px, cfg.symbol)} "
+                    f"(锁死逆向 0'{hard_stop_32nds_int:02d} / -${hard_stop_usd_val:.0f} 尾部兜底)"
+                )
+
+        if pos != 0 and not hard_stopped_this_bar:
+            pnl_gross[t] = pos * clean_diffs[t] * spec.multiplier_usd * lots
+
+        if cfg.mode == "bollinger_meanrev" and not hard_stopped_this_bar:
             z = bb_z[t]
             entry_z = cfg.param_a
             stop_z = cfg.param_b
@@ -264,7 +312,7 @@ def backtest_tech_1h(
                 elif z <= -stop_z:
                     new_pos = 0
                     exit_type_cn = "极端破位止损"
-                    exit_reason_cn = f"风险保护止损: BB_Z跌至 {z:+.2f} 触及 -{stop_z:.1f}σ 止损线"
+                    exit_reason_cn = f"动态急杀止损: BB_Z跌至 {z:+.2f} 触及 -{stop_z:.1f}σ 止损线"
                 elif held_bars >= max_hold:
                     new_pos = 0
                     exit_type_cn = "时间到期平仓"
@@ -277,7 +325,7 @@ def backtest_tech_1h(
                 elif z >= stop_z:
                     new_pos = 0
                     exit_type_cn = "极端破位止损"
-                    exit_reason_cn = f"风险保护止损: BB_Z升至 {z:+.2f} 触及 +{stop_z:.1f}σ 止损线"
+                    exit_reason_cn = f"动态急杀止损: BB_Z升至 {z:+.2f} 触及 +{stop_z:.1f}σ 止损线"
                 elif held_bars >= max_hold:
                     new_pos = 0
                     exit_type_cn = "时间到期平仓"
@@ -289,7 +337,7 @@ def backtest_tech_1h(
                 elif entry_z <= z < (stop_z - 0.3):
                     new_pos = -1
 
-        else:
+        elif cfg.mode != "bollinger_meanrev":
             if pos != 0:
                 if pos == 1:
                     extreme_px = max(extreme_px, c)
@@ -387,7 +435,7 @@ def backtest_tech_1h(
                         "sort_ts": exit_bjt_raw,
                         "entry_time_bjt": entry_bjt_label,
                         "direction_cn": "平多离场" if pos == 1 else "平空离场",
-                        "price_desc": f"{c_exit} {format_price_dual(float(raw_closes[t]), cfg.symbol)}",
+                        "price_desc": f"{c_exit} {format_price_dual(exit_fill_raw_px, cfg.symbol)}",
                         "hold_desc": f"{t - entry_idx} 小时",
                         "net_usd": net_trade_usd,
                         "exit_type_cn": exit_type_cn or "信号平仓",
@@ -410,12 +458,20 @@ def backtest_tech_1h(
                 extreme_px = c
                 if cfg.mode == "bollinger_meanrev":
                     stop_px = bb_m[t] - cfg.param_b * bb_sd[t] if new_pos == 1 else bb_m[t] + cfg.param_b * bb_sd[t]
+                    hard_stop_adj = (c - new_pos * cfg.hard_stop_pts) if cfg.hard_stop_pts > 0 else np.nan
+                    hard_stop_entry_raw = (entry_raw_px - new_pos * cfg.hard_stop_pts) if cfg.hard_stop_pts > 0 else np.nan
+                    hard_note = (
+                        f" | 锁死固定止损挂单 {format_price_dual(hard_stop_entry_raw, cfg.symbol)} (-${hard_stop_usd_val:.0f})"
+                        if cfg.hard_stop_pts > 0
+                        else ""
+                    )
                     entry_reason = (
                         f"72H布林Z={'跌至 ' if new_pos == 1 else '升至 '}{entry_z_val:+.2f} "
-                        f"(阈值 ±{cfg.param_a:.1f})，触发{'超跌做多' if new_pos == 1 else '超涨做空'}"
+                        f"(阈值 ±{cfg.param_a:.1f})，触发{'超跌做多' if new_pos == 1 else '超涨做空'}{hard_note}"
                     )
                 else:
                     stop_px = c - cfg.param_b * a if new_pos == 1 else c + cfg.param_b * a
+                    hard_stop_adj = np.nan
                     entry_reason = f"{cfg.mode} 信号触发{'做多' if new_pos == 1 else '做空'}"
                 entry_events.append(
                     {
@@ -441,12 +497,16 @@ def backtest_tech_1h(
                 roll_cost_accum = 0.0
                 roll_notes = []
                 stop_px = np.nan
+                hard_stop_adj = np.nan
 
         pos = new_pos
         positions[t] = pos
         if pos != 0:
             if cfg.mode == "bollinger_meanrev":
-                stop_levels[t] = bb_m[t] - cfg.param_b * bb_sd[t] if pos == 1 else bb_m[t] + cfg.param_b * bb_sd[t]
+                dyn_sl = bb_m[t] - cfg.param_b * bb_sd[t] if pos == 1 else bb_m[t] + cfg.param_b * bb_sd[t]
+                dyn_stop_levels[t] = dyn_sl
+                hard_stop_levels[t] = hard_stop_adj
+                stop_levels[t] = hard_stop_adj if np.isfinite(hard_stop_adj) else dyn_sl
                 target_levels[t] = bb_m[t]
             else:
                 stop_levels[t] = stop_px
@@ -457,6 +517,11 @@ def backtest_tech_1h(
         held_bars_now = (n - 1) - entry_idx
         entry_events[-1]["held_bars"] = held_bars_now
         closed_gross_usd = float(pnl_gross[entry_idx + 1 :].sum())
+        hard_stop_live_raw = (
+            float(raw_closes[-1]) + float(hard_stop_adj - closes[-1])
+            if np.isfinite(hard_stop_adj)
+            else None
+        )
         open_position = {
             "entry_idx": entry_idx,
             "entry_contract": entry_contract,
@@ -469,6 +534,11 @@ def backtest_tech_1h(
             "closed_gross_usd": round(closed_gross_usd, 2),
             "roll_cost_accum": round(roll_cost_accum, 2),
             "rt_cost_usd": round(spec.round_trip_cost_usd * lots, 2),
+            "hard_stop_price": round(hard_stop_live_raw, 4) if hard_stop_live_raw is not None else None,
+            "hard_stop_price_dual": format_price_dual(hard_stop_live_raw, cfg.symbol) if hard_stop_live_raw is not None else "",
+            "hard_stop_pts": cfg.hard_stop_pts,
+            "hard_stop_usd": int(hard_stop_usd_val) if hard_stop_usd_val > 0 else 0,
+            "hard_stop_32nds": f"0'{hard_stop_32nds_int:02d}" if hard_stop_32nds_int > 0 else "",
         }
 
     net_pnl = pnl_gross - costs
@@ -487,6 +557,8 @@ def backtest_tech_1h(
             "pullback_z": pzs,
             "position": positions,
             "stop_level": stop_levels,
+            "hard_stop_level": hard_stop_levels,
+            "dyn_stop_level": dyn_stop_levels,
             "target_level": target_levels,
             "pnl_gross": pnl_gross,
             "cost": costs,
@@ -579,18 +651,35 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
     atr = float(last["atr"])
     offset = raw_px - float(last["close"])
 
+    hard_stop_live = None
+    hard_stop_live_dual = ""
+    hard_stop_usd = int(round(cfg.hard_stop_pts * spec.multiplier_usd)) if cfg.hard_stop_pts > 0 else 0
+    hard_stop_32nds = f"0'{int(round(cfg.hard_stop_pts * 32)):02d}" if cfg.hard_stop_pts > 0 else ""
+    dyn_sl_live = np.nan
+
     if cfg.mode == "bollinger_meanrev":
         bb_mean_live = float(last["bb_mean"]) + offset
         bb_std = max((float(last["bb_upper"]) - float(last["bb_mean"])) / cfg.param_a, spec.tick_size)
-        sl_live = (
-            float(last["stop_level"]) + offset
-            if np.isfinite(last["stop_level"])
+        dyn_sl_live = (
+            float(last["dyn_stop_level"]) + offset
+            if "dyn_stop_level" in df.columns and np.isfinite(last["dyn_stop_level"])
             else (bb_mean_live - cfg.param_b * bb_std if pos >= 0 else bb_mean_live + cfg.param_b * bb_std)
         )
+        if pos != 0 and cfg.hard_stop_pts > 0 and "hard_stop_level" in df.columns and np.isfinite(last["hard_stop_level"]):
+            hard_stop_live = float(last["hard_stop_level"]) + offset
+            hard_stop_live_dual = format_price_dual(hard_stop_live, cfg.symbol)
+            sl_live = hard_stop_live
+        else:
+            sl_live = (
+                float(last["stop_level"]) + offset
+                if np.isfinite(last["stop_level"])
+                else dyn_sl_live
+            )
         tp_live = float(last["target_level"]) + offset if np.isfinite(last["target_level"]) else bb_mean_live
+        hard_rule_txt = f", 入场固定硬止损±{hard_stop_32nds}/-${hard_stop_usd}" if cfg.hard_stop_pts > 0 else ""
         reason_cn = (
             f"模型={cfg.name} | {cfg.slow_span}H均线={bb_mean_live:.4f} | "
-            f"当前BB_Z={last['bb_z']:+.2f} (入场±{cfg.param_a:.1f}, 止损±{cfg.param_b:.1f}) | 1H ATR={atr:.4f}"
+            f"当前BB_Z={last['bb_z']:+.2f} (入场±{cfg.param_a:.1f}, 动态急杀止损±{cfg.param_b:.1f}σ{hard_rule_txt}, 上限48h) | 1H ATR={atr:.4f}"
         )
     else:
         sl_live = (
@@ -598,6 +687,7 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
             if np.isfinite(last["stop_level"])
             else (raw_px - cfg.param_b * atr if pos >= 0 else raw_px + cfg.param_b * atr)
         )
+        dyn_sl_live = sl_live
         tp_live = (
             float(last["target_level"]) + offset
             if np.isfinite(last["target_level"])
@@ -657,9 +747,14 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
         )
         pnl_word = "浮盈" if unrealized_gross_usd >= 0 else "浮亏"
         pnl_disp = f"{pnl_word} {unrealized_gross_usd:+.1f} USD (扣费净 {unrealized_net_usd:+.1f} USD)"
+        hard_stop_tag = (
+            f" | 中信固定硬止损挂单: {hard_stop_live_dual} (锁死-{hard_stop_32nds}/-${hard_stop_usd})"
+            if hard_stop_live_dual
+            else ""
+        )
         lifecycle_cn = (
             f"首次触发: {entry_time_bjt} @ {open_pos['entry_contract']} {entry_price_dual} "
-            f"(已持仓 {held_hours}h / 上限48h | 最新{pnl_disp})"
+            f"(已持仓 {held_hours}h / 上限48h | 最新{pnl_disp}{hard_stop_tag})"
         )
         abs_z = abs(float(last["bb_z"]))
         if abs_z >= 1.5:
@@ -716,6 +811,12 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
         "unrealized_net_usd": unrealized_net_usd,
         "stop_loss": round(sl_live, 4),
         "stop_loss_dual": format_price_dual(sl_live, cfg.symbol),
+        "hard_stop_loss": round(hard_stop_live, 4) if hard_stop_live is not None else None,
+        "hard_stop_loss_dual": hard_stop_live_dual,
+        "hard_stop_usd": hard_stop_usd,
+        "hard_stop_32nds": hard_stop_32nds,
+        "dynamic_stop_loss": round(float(dyn_sl_live), 4) if np.isfinite(dyn_sl_live) else round(sl_live, 4),
+        "dynamic_stop_loss_dual": format_price_dual(float(dyn_sl_live), cfg.symbol) if np.isfinite(dyn_sl_live) else format_price_dual(sl_live, cfg.symbol),
         "take_profit": round(tp_live, 4),
         "take_profit_dual": format_price_dual(tp_live, cfg.symbol),
         "bb_z": round(float(last["bb_z"]), 2),

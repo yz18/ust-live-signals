@@ -502,7 +502,8 @@ function render(d) {
       <div class="kv">
         <div><strong>行情时间:</strong> ${s1.bar_time_bjt}</div>
         <div><strong>最新价格:</strong> ${s1.price_dual}</div>
-        <div><strong>保护止损:</strong> ${s1.stop_loss_dual} | <strong>目标均线:</strong> ${s1.take_profit_dual}</div>
+        <div><strong>固定挂单止损(锁死):</strong> ${s1.hard_stop_loss_dual ? `${s1.hard_stop_loss_dual} (逆向${s1.hard_stop_32nds || "0'28"} / -$${s1.hard_stop_usd || 875})` : `开仓即锁死 ±${s1.hard_stop_32nds || "0'28"} (-$${s1.hard_stop_usd || 875})`}</div>
+        <div><strong>动态±3.8σ急杀线:</strong> ${s1.dynamic_stop_loss_dual || s1.stop_loss_dual} | <strong>目标均线:</strong> ${s1.take_profit_dual}</div>
         <div><strong>逻辑:</strong> ${s1.reason_cn}</div>
       </div>
       <div class="advice-box">

@@ -122,10 +122,22 @@ def format_signal_digest(
     s3 = report["strategy_3"]
     news = report["news"]
     ys = report.get("yield_snapshot", {})
+    hard_32 = s1.get("hard_stop_32nds") or "0'28"
+    hard_usd = s1.get("hard_stop_usd") or 875
+    if int(s1.get("position", 0)) != 0 and s1.get("hard_stop_loss_dual"):
+        s1_sl_desc = (
+            f"固定硬止损挂单 {s1['hard_stop_loss_dual']} "
+            f"(开仓锁死-${hard_usd}, 动态3.8σ {s1.get('dynamic_stop_loss_dual', '')})"
+        )
+    else:
+        s1_sl_desc = (
+            f"止损参考 {s1['stop_loss_dual']} "
+            f"(开仓锁死±{hard_32}/-${hard_usd})"
+        )
     lines = [
         f"{header_tag}{report['generated_at_bjt']} (BJT)",
         f"美债曲线({ys.get('as_of_bjt') or ys.get('as_of_date', '')}): 2Y={ys.get('nom_2y')}% | 5Y={ys.get('nom_5y')}% | 10Y={ys.get('nom_10y')}% | 30Y={ys.get('nom_30y')}%",
-        f"1) 1H技术({s1['contract']}): {s1['action_cn']} | 现价 {s1['price_dual']} | 止损 {s1['stop_loss_dual']}",
+        f"1) 1H技术({s1['contract']}): {s1['action_cn']} | 现价 {s1['price_dual']} | {s1_sl_desc}",
     ]
     if int(s1.get("position", 0)) != 0 and s1.get("entry_price_dual"):
         pnl_s1 = _format_pnl_tag(s1.get("unrealized_gross_usd"), s1.get("unrealized_net_usd"))
