@@ -5,7 +5,7 @@ account:
   timezone: "Asia/Shanghai"
 
 strategy_1_tech_1h:
-  symbol: "ZN"            # ZNH27 (10Y T-Note March 2027)
+  symbol: "TN"            # TNH27 (Ultra 10Y T-Note March 2027, 100% isolated from ZN)
   lots: 1
 
 strategy_2_curve_neutral:
@@ -13,7 +13,7 @@ strategy_2_curve_neutral:
   # True DV01-neutral ratio: 2 ZF : 1 TN (~3.7% net parallel DV01 residual)
 
 strategy_3_macro_fundamental:
-  symbol: "ZN"            # ZNH27 (10Y T-Note March 2027)
+  symbol: "TN"            # TNH27 (Ultra 10Y T-Note March 2027, pure 10Y CTD aligns with DGS10)
   lots: 1
 
 dashboard:

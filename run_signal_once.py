@@ -66,14 +66,16 @@ def generate_live_report(use_cache: bool = False) -> Dict[str, object]:
     news_info = fetch_live_macro_news(max_items=15)
 
     s1_cfg = cfg.get("strategy_1_tech_1h", {})
-    pref_sym = str(s1_cfg.get("symbol", "ZN")).upper()
-    best_s1, all_s1 = select_best_tech_1h(mkt["hourly_futures"], lots=int(s1_cfg.get("lots", 1)))
+    pref_sym = str(s1_cfg.get("symbol", "TN")).upper()
+    best_s1, all_s1 = select_best_tech_1h(
+        mkt["hourly_futures"], lots=int(s1_cfg.get("lots", 1)), prefer_symbol=pref_sym
+    )
     # Prefer the configured contract's Bollinger MeanRev run so primary display stays consistent
     pref_runs = [r for r in all_s1 if r["config"].symbol == pref_sym and r["config"].mode == "bollinger_meanrev"]
     primary_s1 = pref_runs[0] if pref_runs else best_s1
     s1_sig = extract_live_tech_1h_signal(primary_s1)
 
-    comp_sym = "ZF" if pref_sym == "ZN" else "ZN"
+    comp_sym = "ZN" if pref_sym == "TN" else ("ZF" if pref_sym == "ZN" else "TN")
     comp_runs = [r for r in all_s1 if r["config"].symbol == comp_sym and r["config"].mode == "bollinger_meanrev"]
     if comp_runs:
         comp_sig = extract_live_tech_1h_signal(comp_runs[0])
@@ -84,8 +86,14 @@ def generate_live_report(use_cache: bool = False) -> Dict[str, object]:
     s2_sel = select_best_curve_strategy(mkt["daily_futures"], mkt["treasury_gov"])
     s2_sig = extract_live_curve_signal(s2_sel)
 
+    s3_cfg = cfg.get("strategy_3_macro_fundamental", {})
+    s3_pref_sym = str(s3_cfg.get("symbol", "TN")).upper()
     best_s3, _ = select_best_macro_strategy(
-        mkt["daily_raw"], mkt["daily_futures"], mkt["treasury_gov"], lots=int(cfg.get("strategy_3_macro_fundamental", {}).get("lots", 1))
+        mkt["daily_raw"],
+        mkt["daily_futures"],
+        mkt["treasury_gov"],
+        lots=int(s3_cfg.get("lots", 1)),
+        prefer_symbol=s3_pref_sym,
     )
     s3_sig = extract_live_macro_signal(best_s3, news_info)
 

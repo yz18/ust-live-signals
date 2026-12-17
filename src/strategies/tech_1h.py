@@ -33,12 +33,35 @@ class Tech1HConfig:
     hard_stop_pts: float = 0.0  # Entry-anchored fixed broker hard stop in price points (0 = disabled)
 
 
+def _format_pts_32nds(pts: float) -> str:
+    """Format a positive CBOT price offset in exact 32nds notation (e.g. 0.875 -> 0'28, 1.125 -> 1'04)."""
+    if pts <= 0:
+        return ""
+    total_32 = int(round(pts * 32))
+    whole, rem = divmod(total_32, 32)
+    return f"{whole}'{rem:02d}"
+
+
 DEFAULT_CANDIDATES: List[Tech1HConfig] = [
-    # Primary: 72-Hour (~3-Day) Bollinger Z-Score Mean Reversion on 10Y ZN
-    # Dual-layer risk protection:
-    #   1) Fixed entry-anchored broker hard stop: 0.875 pts = 28/32 (-$875/lot), immune to rolling-std drift
+    # Primary Production: 72-Hour (~3-Day) Bollinger Z-Score Mean Reversion on Ultra 10Y TN
+    # Dual-layer risk protection (duration-scaled to TN's ~1.25x ZN 1H volatility):
+    #   1) Fixed entry-anchored broker hard stop: 1.125 pts = 1'04 (-$1,125/lot), immune to rolling-std drift
     #   2) Dynamic 1H-close catastrophe stop: |BB_Z| >= 3.8 (guards rapid 1-3h macro spikes)
     #   3) 48-hour max holding time stop
+    Tech1HConfig(
+        name="TN_1H_Bollinger72_MeanRev",
+        symbol="TN",
+        mode="bollinger_meanrev",
+        fast_span=24,
+        slow_span=72,
+        atr_span=24,
+        param_a=2.2,   # Entry |Z| >= 2.2 (with < 3.5 outlier guard)
+        param_b=3.8,   # Dynamic 1H-close catastrophe stop |Z| >= 3.8
+        min_hold_bars=1,
+        active_bjt_only=False,
+        hard_stop_pts=1.125,  # Exact 1'04 (36/32) = -$1,125/lot fixed exchange stop order
+    ),
+    # Reference Benchmark: 72-Hour Bollinger Z-Score Mean Reversion on Classic 10Y ZN
     Tech1HConfig(
         name="ZN_1H_Bollinger72_MeanRev",
         symbol="ZN",
@@ -50,7 +73,7 @@ DEFAULT_CANDIDATES: List[Tech1HConfig] = [
         param_b=3.8,   # Dynamic 1H-close catastrophe stop |Z| >= 3.8
         min_hold_bars=1,
         active_bjt_only=False,
-        hard_stop_pts=0.875,  # Exact 28/32 = -$875/lot fixed exchange stop order
+        hard_stop_pts=0.875,  # Exact 0'28 (28/32) = -$875/lot fixed exchange stop order
     ),
     # Candidate 2: 72-Hour Bollinger Mean Reversion on 5Y ZF
     Tech1HConfig(
@@ -254,7 +277,7 @@ def backtest_tech_1h(
     half_rt_cost = 0.5 * spec.round_trip_cost_usd * lots
     roll_fee_unit = round(0.55 * spec.round_trip_cost_usd * lots, 2)
     hard_stop_usd_val = round(cfg.hard_stop_pts * spec.multiplier_usd * lots, 0) if cfg.hard_stop_pts > 0 else 0.0
-    hard_stop_32nds_int = int(round(cfg.hard_stop_pts * 32)) if cfg.hard_stop_pts > 0 else 0
+    hard_stop_32nds_str = _format_pts_32nds(cfg.hard_stop_pts)
 
     for t in range(warmup, n):
         c = closes[t]
@@ -291,7 +314,7 @@ def backtest_tech_1h(
                 exit_type_cn = "固定硬止损"
                 exit_reason_cn = (
                     f"触发入场固定硬止损单: 盘中触及 {format_price_dual(exit_fill_raw_px, cfg.symbol)} "
-                    f"(锁死逆向 0'{hard_stop_32nds_int:02d} / -${hard_stop_usd_val:.0f} 尾部兜底)"
+                    f"(锁死逆向 {hard_stop_32nds_str} / -${hard_stop_usd_val:.0f} 尾部兜底)"
                 )
 
         if pos != 0 and not hard_stopped_this_bar:
@@ -538,7 +561,7 @@ def backtest_tech_1h(
             "hard_stop_price_dual": format_price_dual(hard_stop_live_raw, cfg.symbol) if hard_stop_live_raw is not None else "",
             "hard_stop_pts": cfg.hard_stop_pts,
             "hard_stop_usd": int(hard_stop_usd_val) if hard_stop_usd_val > 0 else 0,
-            "hard_stop_32nds": f"0'{hard_stop_32nds_int:02d}" if hard_stop_32nds_int > 0 else "",
+            "hard_stop_32nds": hard_stop_32nds_str,
         }
 
     net_pnl = pnl_gross - costs
@@ -623,10 +646,14 @@ def backtest_tech_1h(
 
 
 def select_best_tech_1h(
-    hourly_futures: Dict[str, pd.DataFrame], lots: int = 1
+    hourly_futures: Dict[str, pd.DataFrame], lots: int = 1, prefer_symbol: str = "TN"
 ) -> Tuple[Dict[str, object], List[Dict[str, object]]]:
-    """Compare all candidate 1H technical strategies and select the best OOS+IS performer."""
-    all_runs = [backtest_tech_1h(hourly_futures[cfg.symbol], cfg, lots=lots) for cfg in DEFAULT_CANDIDATES]
+    """Compare all candidate 1H technical strategies and pin the configured production symbol."""
+    all_runs = [
+        backtest_tech_1h(hourly_futures[cfg.symbol], cfg, lots=lots)
+        for cfg in DEFAULT_CANDIDATES
+        if cfg.symbol in hourly_futures
+    ]
 
     def _score(run: Dict[str, object]) -> float:
         m_is = run["metrics_is"].get("sharpe", -5.0)
@@ -635,7 +662,9 @@ def select_best_tech_1h(
         return 0.35 * m_is + 0.45 * m_oos + 0.20 * m_6m
 
     ranked = sorted(all_runs, key=_score, reverse=True)
-    return ranked[0], ranked
+    pref = prefer_symbol.upper()
+    pinned = [r for r in ranked if r["config"].symbol == pref and r["config"].mode == "bollinger_meanrev"]
+    return (pinned[0] if pinned else ranked[0]), ranked
 
 
 def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, object]:
@@ -654,7 +683,7 @@ def extract_live_tech_1h_signal(bt_result: Dict[str, object]) -> Dict[str, objec
     hard_stop_live = None
     hard_stop_live_dual = ""
     hard_stop_usd = int(round(cfg.hard_stop_pts * spec.multiplier_usd)) if cfg.hard_stop_pts > 0 else 0
-    hard_stop_32nds = f"0'{int(round(cfg.hard_stop_pts * 32)):02d}" if cfg.hard_stop_pts > 0 else ""
+    hard_stop_32nds = _format_pts_32nds(cfg.hard_stop_pts)
     dyn_sl_live = np.nan
 
     if cfg.mode == "bollinger_meanrev":

@@ -543,7 +543,7 @@ def load_all_market_data(
         "HYG": "HYG",
         "LQD": "LQD",
     }
-    hourly_tickers = {"ZT": "ZT=F", "ZF": "ZF=F", "ZN": "ZN=F", "ZB": "ZB=F"}
+    hourly_tickers = {"ZT": "ZT=F", "ZF": "ZF=F", "ZN": "ZN=F", "TN": "TN=F", "ZB": "ZB=F"}
 
     daily_raw: Dict[str, pd.DataFrame] = {}
     hourly_raw: Dict[str, pd.DataFrame] = {}
@@ -615,7 +615,7 @@ def load_all_market_data(
                 use_cache=use_cache,
                 cache_ttl_sec=daily_ttl_sec * 4,
             )
-            for k in ("ZT", "ZF", "ZN", "ZB")
+            for k in ("ZT", "ZF", "ZN", "TN", "ZB")
         }
         f_h_curr = {
             k: ex.submit(
@@ -626,7 +626,7 @@ def load_all_market_data(
                 use_cache=use_cache,
                 cache_ttl_sec=hourly_ttl_sec,
             )
-            for k in ("ZT", "ZF", "ZN", "ZB")
+            for k in ("ZT", "ZF", "ZN", "TN", "ZB")
         }
 
         treasury_gov = f_tgov.result()
@@ -637,7 +637,7 @@ def load_all_market_data(
         for k in ("ZT", "ZF", "ZN", "TN", "ZB"):
             daily_cbt_prev[k] = f_d_prev[k].result()
             daily_cbt_curr[k] = f_d_curr[k].result()
-        for k in ("ZT", "ZF", "ZN", "ZB"):
+        for k in ("ZT", "ZF", "ZN", "TN", "ZB"):
             hourly_cbt_prev[k] = f_h_prev[k].result()
             hourly_cbt_curr[k] = f_h_curr[k].result()
 
@@ -701,7 +701,9 @@ def load_all_market_data(
 
 def check_intraday_data_freshness(hourly_futures: Dict[str, pd.DataFrame]) -> Dict[str, object]:
     """Detect whether 1H futures data fell back to expired sleep-wake cache during active Globex hours."""
-    df_zn = hourly_futures.get("ZN")
+    df_zn = hourly_futures.get("TN")
+    if df_zn is None or df_zn.empty:
+        df_zn = hourly_futures.get("ZN")
     if df_zn is None or df_zn.empty:
         return {"is_stale": True, "latest_1h_age_min": 9999.0, "reason_cn": "未获取到1H行情"}
 

@@ -122,8 +122,8 @@ def format_signal_digest(
     s3 = report["strategy_3"]
     news = report["news"]
     ys = report.get("yield_snapshot", {})
-    hard_32 = s1.get("hard_stop_32nds") or "0'28"
-    hard_usd = s1.get("hard_stop_usd") or 875
+    hard_32 = s1.get("hard_stop_32nds") or "1'04"
+    hard_usd = s1.get("hard_stop_usd") or 1125
     if int(s1.get("position", 0)) != 0 and s1.get("hard_stop_loss_dual"):
         s1_sl_desc = (
             f"固定硬止损挂单 {s1['hard_stop_loss_dual']} "

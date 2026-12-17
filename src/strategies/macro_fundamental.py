@@ -44,6 +44,17 @@ class MacroConfig:
 
 
 MACRO_CANDIDATES: List[MacroConfig] = [
+    # Primary Production: Ultra 10Y TN (pure 9.5-10Y CTD aligns directly with Treasury 10Y nominal & TIPS real yields)
+    MacroConfig(
+        name="TN_RealYield_TermPrem_Flow",
+        symbol="TN",
+        mode="real_tp_flow",
+        entry_thresh=1.30,
+        exit_thresh=0.10,
+        max_hold_days=6,
+        stop_atr_mult=3.5,
+    ),
+    # Reference Benchmark: Classic 10Y ZN (~6.5Y CTD)
     MacroConfig(
         name="ZN_RealYield_TermPrem_Flow",
         symbol="ZN",
@@ -54,8 +65,8 @@ MACRO_CANDIDATES: List[MacroConfig] = [
         stop_atr_mult=3.5,
     ),
     MacroConfig(
-        name="ZN_RealYield_TermPrem_Active",
-        symbol="ZN",
+        name="TN_RealYield_TermPrem_Active",
+        symbol="TN",
         mode="real_tp_flow",
         entry_thresh=1.10,
         exit_thresh=0.10,
@@ -72,8 +83,8 @@ MACRO_CANDIDATES: List[MacroConfig] = [
         stop_atr_mult=3.5,
     ),
     MacroConfig(
-        name="ZN_Macro_Full_Ensemble",
-        symbol="ZN",
+        name="TN_Macro_Full_Ensemble",
+        symbol="TN",
         mode="macro_ensemble",
         entry_thresh=1.15,
         exit_thresh=0.05,
@@ -134,14 +145,15 @@ def build_macro_feature_matrix(
     df["atr_1d"] = tr.ewm(span=20, adjust=False).mean()
 
     # 1. Term-Premium Overshoot vs Fed 2Y Policy Anchor (causal 30d Z-score)
-    tp_spread = (df["y10"] - 0.75 * df["y2"]) if target_symbol == "ZN" else (df["y5"] - 0.85 * df["y2"])
+    is_10y = target_symbol.upper() in ("ZN", "TN")
+    tp_spread = (df["y10"] - 0.75 * df["y2"]) if is_10y else (df["y5"] - 0.85 * df["y2"])
     df["tp_z"] = (
         (tp_spread - tp_spread.rolling(30, min_periods=15).mean().shift(1))
         / tp_spread.rolling(30, min_periods=15).std(ddof=1).shift(1).replace(0, np.nan)
     ).clip(-3.5, 3.5)
 
     # 2. Official TIPS Real Yield Value (causal 30d Z-score)
-    real_col = "real10" if target_symbol == "ZN" else "real5"
+    real_col = "real10" if is_10y else "real5"
     df["real_z"] = (
         (df[real_col] - df[real_col].rolling(30, min_periods=15).mean().shift(1))
         / df[real_col].rolling(30, min_periods=15).std(ddof=1).shift(1).replace(0, np.nan)
@@ -167,7 +179,7 @@ def build_macro_feature_matrix(
     df["log_spx"] = np.log(df["spx"])
     df["log_vix"] = np.log(df["vix"])
 
-    y_col = "y10" if target_symbol == "ZN" else "y5"
+    y_col = "y10" if is_10y else "y5"
     y_d5 = df[y_col].diff(5)
     X_df = pd.DataFrame(
         {
@@ -483,6 +495,7 @@ def select_best_macro_strategy(
     daily_futures: Dict[str, pd.DataFrame],
     treasury_gov: pd.DataFrame,
     lots: int = 1,
+    prefer_symbol: str = "TN",
 ) -> Tuple[Dict[str, object], List[Dict[str, object]]]:
     runs = [backtest_macro_strategy(daily_raw, daily_futures, treasury_gov, cfg, lots=lots) for cfg in MACRO_CANDIDATES]
 
@@ -495,7 +508,9 @@ def select_best_macro_strategy(
         return 0.35 * m_is + 0.45 * m_oos + 0.20 * m_6m + freq_bonus
 
     ranked = sorted(runs, key=_score, reverse=True)
-    return ranked[0], ranked
+    pref = prefer_symbol.upper()
+    pinned = [r for r in ranked if r["config"].symbol == pref and r["config"].entry_thresh == 1.30 and r["config"].mode == "real_tp_flow"]
+    return (pinned[0] if pinned else ranked[0]), ranked
 
 
 def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str, object]) -> Dict[str, object]:
