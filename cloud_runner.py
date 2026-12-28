@@ -231,7 +231,8 @@ function render(d) {
       <div class="kv">
         <div><strong>行情基准:</strong> ${s2.bar_time_bjt || ""}</div>
         ${s2.macro_regime_cn ? `<div><strong>2Y政策风向:</strong> ${s2.macro_regime_cn}</div>` : ""}
-        <div><strong>当前价差 Z-Score:</strong> ${s2.zscore > 0 ? "+" : ""}${s2.zscore} (顺势入场阈值 ±${s2.entry_z})</div>
+        <div><strong>已结算价差 Z-Score:</strong> ${s2.zscore > 0 ? "+" : ""}${s2.zscore} (顺势入场阈值 ±${s2.entry_z})</div>
+        ${s2.intraday_preview_cn ? `<div><strong>盘中实时参考:</strong> <span style="color:#93c5fd">${s2.intraday_preview_cn}</span></div>` : ""}
         <div><strong>Leg 1 (${s2.leg1_contract} x${s2.leg1_lots}):</strong> ${s2.leg1_price_dual}</div>
         <div><strong>Leg 2 (${s2.leg2_contract} x${s2.leg2_lots}):</strong> ${s2.leg2_price_dual}</div>
         <div><strong>止盈/止损边界:</strong> ${s2.spread_tp_sl_cn || ""}</div>
@@ -248,7 +249,8 @@ function render(d) {
       <div class="kv">
         <div><strong>行情基准:</strong> ${s3.bar_time_bjt || ""}</div>
         <div><strong>模型得分:</strong> ${s3.macro_score > 0 ? "+" : ""}${s3.macro_score} | <strong>新闻情绪:</strong> ${d.news.aggregate_score > 0 ? "+" : ""}${d.news.aggregate_score} (${d.news.regime_cn})</div>
-        <div><strong>最新价格:</strong> ${s3.price_dual} | <strong>日线ATR止损:</strong> ${s3.stop_loss_dual}</div>
+        <div><strong>已结算收盘价:</strong> ${s3.price_dual} | <strong>日线ATR止损:</strong> ${s3.stop_loss_dual}</div>
+        ${s3.intraday_preview_cn ? `<div><strong>盘中实时参考:</strong> <span style="color:#93c5fd">${s3.intraday_preview_cn}</span></div>` : ""}
         <div><strong>10Y收益率 vs 宏观预测:</strong> ${s3.actual_yield_10y}% vs ${s3.fv_yield_10y_pred}%</div>
       </div>
       <div class="advice-box">

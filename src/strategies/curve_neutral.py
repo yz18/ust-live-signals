@@ -783,8 +783,13 @@ def select_best_curve_strategy(
     }
 
 
-def extract_live_curve_signal(curve_selection: Dict[str, object]) -> Dict[str, object]:
-    """Generate live DV01-neutral MACRO_MR_FOU_5sU10 signal on active quarterly contracts (ZFH27 / TNH27)."""
+def extract_live_curve_signal(
+    curve_selection: Dict[str, object],
+    hourly_futures: Dict[str, pd.DataFrame] | None = None,
+) -> Dict[str, object]:
+    """Generate live DV01-neutral MACRO_MR_FOU_5sU10 signal strictly on settled daily bars,
+    plus a read-only intraday live Z-score preview that never repaints official position state.
+    """
     best = curve_selection["best"]
     pair: CurvePairSpec = best["pair"]
     df: pd.DataFrame = best["df"]
@@ -911,6 +916,51 @@ def extract_live_curve_signal(curve_selection: Dict[str, object]) -> Dict[str, o
 
     bar_info = ny_date_to_bjt_settle(df.index[-1], now_bjt=datetime.now(ZoneInfo("Asia/Shanghai")))
 
+    # Read-only intraday Z-score preview (strictly observational, NEVER touches official position/signal!)
+    intraday_z = None
+    intraday_preview_cn = ""
+    intraday_time_bjt = ""
+    if hourly_futures and pair.short_leg in hourly_futures and pair.long_leg in hourly_futures:
+        h1 = hourly_futures[pair.short_leg]
+        h2 = hourly_futures[pair.long_leg]
+        px1_live = h1.attrs.get("live_quote_price") or (float(h1["raw_close"].iloc[-1]) if not h1.empty else None)
+        px2_live = h2.attrs.get("live_quote_price") or (float(h2["raw_close"].iloc[-1]) if not h2.empty else None)
+        intraday_time_bjt = str(h2.attrs.get("live_quote_time_bjt") or h1.attrs.get("live_quote_time_bjt") or "")
+        if px1_live is not None and px2_live is not None and len(df) >= 20:
+            next_mean = float(df["spread_usd"].iloc[-20:].mean())
+            next_std = float(df["spread_usd"].iloc[-20:].std(ddof=1))
+            if np.isfinite(next_std) and next_std > 1e-6:
+                delta_usd = (
+                    pair.short_lots * (float(px1_live) - float(last["raw1"])) * s1.multiplier_usd
+                    - pair.long_lots * (float(px2_live) - float(last["raw2"])) * s2.multiplier_usd
+                )
+                live_spread = float(last["spread_usd"]) + delta_usd
+                intraday_z = round((live_spread - next_mean) / next_std, 2)
+                tm_tag = f" ({intraday_time_bjt[-5:]} BJT)" if intraday_time_bjt else ""
+                p1_str = format_price_dual(float(px1_live), pair.short_leg)
+                p2_str = format_price_dual(float(px2_live), pair.long_leg)
+                if pos == 0:
+                    crossed = (macro_regime == 1 and -best["stop_z"] < intraday_z <= -best["entry_z"]) or (
+                        macro_regime == -1 and best["entry_z"] <= intraday_z < best["stop_z"]
+                    )
+                    if crossed:
+                        dir_lbl = "做陡" if macro_regime == 1 else "做平"
+                        intraday_preview_cn = (
+                            f"⚡ 盘中实时估算 Z≈{intraday_z:+.2f}{tm_tag} (已触及{dir_lbl}门槛，若维持至次日美东结算定型将正式触发建仓，当前暂不改官方持仓) | "
+                            f"盘中 {s1.active_contract} {p1_str} / {s2.active_contract} {p2_str}"
+                        )
+                    else:
+                        intraday_preview_cn = (
+                            f"盘中实时估算 Z≈{intraday_z:+.2f}{tm_tag} (未达正式入场门槛，正式信号按已结算日线锁定) | "
+                            f"盘中 {s1.active_contract} {p1_str} / {s2.active_contract} {p2_str}"
+                        )
+                else:
+                    mtm_open_gross = (float(unrealized_gross_usd) if unrealized_gross_usd is not None else 0.0) + pos * delta_usd
+                    intraday_preview_cn = (
+                        f"盘中实时估算 Z≈{intraday_z:+.2f}{tm_tag} | 盘中实时浮盈亏约 {mtm_open_gross:+.1f} USD "
+                        f"(正式平仓按已结算日线定型) | {s1.active_contract} {p1_str} / {s2.active_contract} {p2_str}"
+                    )
+
     return {
         "pair_id": pair.pair_id,
         "pair_label": pair.label_cn,
@@ -923,6 +973,9 @@ def extract_live_curve_signal(curve_selection: Dict[str, object]) -> Dict[str, o
         "prev_position": prev_pos,
         "action_cn": action_cn,
         "zscore": round(z, 2),
+        "intraday_zscore": intraday_z,
+        "intraday_time_bjt": intraday_time_bjt,
+        "intraday_preview_cn": intraday_preview_cn,
         "entry_z": best["entry_z"],
         "exit_z": best["exit_z"],
         "stop_z": best["stop_z"],

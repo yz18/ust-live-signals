@@ -513,8 +513,14 @@ def select_best_macro_strategy(
     return (pinned[0] if pinned else ranked[0]), ranked
 
 
-def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str, object]) -> Dict[str, object]:
-    """Combine backtested daily fundamental signal with live RSS news sentiment overlay."""
+def extract_live_macro_signal(
+    bt_result: Dict[str, object],
+    news_info: Dict[str, object],
+    hourly_futures: Dict[str, pd.DataFrame] | None = None,
+) -> Dict[str, object]:
+    """Combine backtested settled-daily fundamental signal with live RSS news sentiment overlay
+    and a read-only intraday quote preview (never repaints official daily position state).
+    """
     cfg: MacroConfig = bt_result["config"]
     spec = bt_result["spec"]
     df: pd.DataFrame = bt_result["df"]
@@ -603,6 +609,28 @@ def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str,
 
     bar_info = ny_date_to_bjt_settle(df.index[-1], now_bjt=datetime.now(ZoneInfo("Asia/Shanghai")))
 
+    intraday_preview_cn = ""
+    intraday_time_bjt = ""
+    if hourly_futures and cfg.symbol in hourly_futures:
+        h_df = hourly_futures[cfg.symbol]
+        px_live = h_df.attrs.get("live_quote_price") or (float(h_df["raw_close"].iloc[-1]) if not h_df.empty else None)
+        intraday_time_bjt = str(h_df.attrs.get("live_quote_time_bjt") or "")
+        if px_live is not None:
+            tm_tag = f" ({intraday_time_bjt[-5:]} BJT)" if intraday_time_bjt else ""
+            px_live_dual = format_price_dual(float(px_live), cfg.symbol)
+            if pos != 0:
+                delta_usd = pos * (float(px_live) - raw_px) * spec.multiplier_usd
+                mtm_gross = (float(unrealized_gross_usd) if unrealized_gross_usd is not None else 0.0) + delta_usd
+                intraday_preview_cn = (
+                    f"盘中参考价 {spec.active_contract} {px_live_dual}{tm_tag} | 盘中实时浮盈亏约 {mtm_gross:+.1f} USD "
+                    f"(正式信号按已结算日线定型，盘中不闪烁)"
+                )
+            else:
+                intraday_preview_cn = (
+                    f"盘中参考价 {spec.active_contract} {px_live_dual}{tm_tag} "
+                    f"(正式信号按已结算日线定型，每日美东收盘+官方收益率公布后更新)"
+                )
+
     return {
         "strategy_name": cfg.name,
         "contract": spec.active_contract,
@@ -616,6 +644,8 @@ def extract_live_macro_signal(bt_result: Dict[str, object], news_info: Dict[str,
         "action_cn": action_cn,
         "price": round(raw_px, 4),
         "price_dual": format_price_dual(raw_px, cfg.symbol),
+        "intraday_time_bjt": intraday_time_bjt,
+        "intraday_preview_cn": intraday_preview_cn,
         "stop_loss_dual": format_price_dual(sl_live, cfg.symbol),
         "entry_time_short": entry_time_short,
         "entry_price": entry_price,

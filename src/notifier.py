@@ -146,8 +146,9 @@ def format_signal_digest(
         )
 
     s2_reg = f" | {s2['macro_regime_short_cn']}" if s2.get("macro_regime_short_cn") else ""
+    s2_live_z = f" | 盘中参考Z≈{s2['intraday_zscore']:+.2f}" if s2.get("intraday_zscore") is not None else ""
     lines.append(
-        f"2) 曲线中性({s2['pair_label']}): {s2['action_cn']} | Z={s2['zscore']:+.2f}{s2_reg} | 预计回归 {s2['expected_reversion_days']} 天"
+        f"2) 曲线中性({s2['pair_label']}): {s2['action_cn']} | 收盘Z={s2['zscore']:+.2f}{s2_live_z}{s2_reg} | 预计回归 {s2['expected_reversion_days']} 天"
     )
     if int(s2.get("position", 0)) != 0 and s2.get("entry_price_desc"):
         pnl_s2 = _format_pnl_tag(s2.get("unrealized_gross_usd"), s2.get("unrealized_net_usd"))
@@ -166,9 +167,11 @@ def format_signal_digest(
         )
     exit_notes: List[str] = []
     for k, s_obj, name in [("s1", s1, "策略一"), ("s2", s2, "策略二"), ("s3", s3, "策略三")]:
-        if s_obj.get("just_exited") or (closed_keys and k in closed_keys):
+        if s_obj.get("just_exited"):
             reason = s_obj.get("last_exit_reason") or s_obj.get("action_cn")
             exit_notes.append(f"🚨 {name}平仓提醒: {reason}")
+        elif closed_keys and k in closed_keys:
+            exit_notes.append(f"⚠️ {name}状态同步: 已由上期持仓状态重置为空仓（非新触发平仓，请以当前看板为准）")
     if exit_notes:
         lines.extend(exit_notes)
     roll_sched = report.get("roll_schedule") or {}
@@ -215,6 +218,10 @@ def dispatch_notifications(
     closed_keys: List[str] = [
         k for k in changed_keys if prev_state.get(k) not in (None, "", "FLAT") and curr_state[k] == "FLAT"
     ]
+    strat_map = {"s1": report["strategy_1"], "s2": report["strategy_2"], "s3": report["strategy_3"]}
+    confirmed_closed_keys: List[str] = [
+        k for k in closed_keys if bool(strat_map[k].get("just_exited"))
+    ]
     opened_keys: List[str] = [
         k for k in changed_keys if curr_state[k] != "FLAT"
     ]
@@ -228,14 +235,14 @@ def dispatch_notifications(
     hourly_due = heartbeat and (last_hb_hour != current_hour_key)
     cloud_briefing = cloud_mode and (bjt_hour in (9, 21)) and (last_hb_hour != current_hour_key)
 
-    if closed_keys and opened_keys:
+    if confirmed_closed_keys and opened_keys:
         header_tag = "【🚨美债平仓+新建仓信号】"
-    elif closed_keys:
+    elif confirmed_closed_keys:
         header_tag = "【🚨美债平仓离场信号】"
     elif opened_keys:
         header_tag = "【🚀美债新建仓信号】"
     elif changed_keys:
-        header_tag = "【🚨美债实盘信号变动】"
+        header_tag = "【🔄美债状态同步变动】"
     elif force_push:
         header_tag = "【✅美债云端实时播报】"
     elif hourly_due:

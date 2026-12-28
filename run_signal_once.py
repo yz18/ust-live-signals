@@ -84,7 +84,7 @@ def generate_live_report(use_cache: bool = False) -> Dict[str, object]:
         )
 
     s2_sel = select_best_curve_strategy(mkt["daily_futures"], mkt["treasury_gov"])
-    s2_sig = extract_live_curve_signal(s2_sel)
+    s2_sig = extract_live_curve_signal(s2_sel, hourly_futures=mkt["hourly_futures"])
 
     s3_cfg = cfg.get("strategy_3_macro_fundamental", {})
     s3_pref_sym = str(s3_cfg.get("symbol", "TN")).upper()
@@ -95,7 +95,7 @@ def generate_live_report(use_cache: bool = False) -> Dict[str, object]:
         lots=int(s3_cfg.get("lots", 1)),
         prefer_symbol=s3_pref_sym,
     )
-    s3_sig = extract_live_macro_signal(best_s3, news_info)
+    s3_sig = extract_live_macro_signal(best_s3, news_info, hourly_futures=mkt["hourly_futures"])
 
     # Latest yield curve snapshot from Treasury.gov
     tgov = mkt["treasury_gov"]

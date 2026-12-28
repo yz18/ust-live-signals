@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -516,6 +517,43 @@ def filter_closed_1h_bars(
     return cleaned
 
 
+def filter_settled_daily_bars(
+    df: pd.DataFrame,
+    now_utc: pd.Timestamp | None = None,
+    settle_ny_hour: int = 16,
+    settle_ny_minute: int = 30,
+) -> pd.DataFrame:
+    """Keep ONLY completed US Eastern daily bars whose settlement + Treasury.gov publication have finalized.
+
+    CME Treasury futures settle at 15:00 ET, US equities/ETFs close at 16:00 ET, and Treasury.gov
+    publishes official daily par yield curves around 15:30-16:00 ET. Using 16:30 ET (05:30 BJT winter /
+    04:30 BJT summer) guarantees daily strategies (S2 & S3) NEVER repaint on unfinished intraday bars.
+    """
+    if df is None or df.empty:
+        return df
+    out = df.copy()
+    if not isinstance(out.index, pd.DatetimeIndex):
+        return out
+
+    now_ts = pd.Timestamp.now(tz="UTC") if now_utc is None else pd.Timestamp(now_utc)
+    if now_ts.tzinfo is None:
+        now_ts = now_ts.tz_localize("UTC")
+    now_ny = now_ts.tz_convert("America/New_York")
+
+    ny_tz = ZoneInfo("America/New_York")
+    keep_mask = []
+    for ts in out.index:
+        d = ts.tz_convert("America/New_York").date() if ts.tzinfo is not None else ts.date()
+        settle_ny = datetime(d.year, d.month, d.day, settle_ny_hour, settle_ny_minute, tzinfo=ny_tz)
+        keep_mask.append(settle_ny <= now_ny)
+
+    cleaned = out.loc[keep_mask].copy()
+    if cleaned.empty:
+        cleaned = out.copy()
+    cleaned.attrs = dict(df.attrs)
+    return cleaned
+
+
 def load_all_market_data(
     use_cache: bool = True,
     hourly_ttl_sec: int = 900,
@@ -641,7 +679,12 @@ def load_all_market_data(
             hourly_cbt_prev[k] = f_h_prev[k].result()
             hourly_cbt_curr[k] = f_h_curr[k].result()
 
-    # Apply real .CBT contract splicing & roll adjustment on daily and hourly futures
+    now_utc = pd.Timestamp.now(tz="UTC")
+    daily_raw = {k: filter_settled_daily_bars(v, now_utc=now_utc) for k, v in daily_raw.items()}
+    daily_cbt_prev = {k: filter_settled_daily_bars(v, now_utc=now_utc) for k, v in daily_cbt_prev.items()}
+    daily_cbt_curr = {k: filter_settled_daily_bars(v, now_utc=now_utc) for k, v in daily_cbt_curr.items()}
+
+    # Apply real .CBT contract splicing & roll adjustment on settled daily and closed hourly futures
     yield_ref = {
         "ZT": treasury_gov["nom_2y"] if "nom_2y" in treasury_gov else None,
         "ZF": treasury_gov["nom_5y"] if "nom_5y" in treasury_gov else daily_raw["FVX"]["close"],
@@ -664,7 +707,6 @@ def load_all_market_data(
         )
 
     hourly_futures: Dict[str, pd.DataFrame] = {}
-    now_utc = pd.Timestamp.now(tz="UTC")
     for k in hourly_tickers:
         raw_h_clean = filter_closed_1h_bars(hourly_raw[k], now_utc=now_utc)
         prev_h_clean = filter_closed_1h_bars(hourly_cbt_prev[k], now_utc=now_utc)
