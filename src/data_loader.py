@@ -99,8 +99,22 @@ def fetch_yahoo_chart(
     df = df[~df.index.duplicated(keep="last")]
 
     if interval == "1d":
-        # Normalize daily timestamps to UTC date (Eastern market close date)
-        ny_dates = df.index.tz_convert("America/New_York").normalize().tz_localize(None)
+        ny_ts = df.index.tz_convert("America/New_York")
+        is_cme_fut = ticker.endswith("=F") or ticker.endswith(".CBT")
+        if is_cme_fut:
+            # Finalized historical Yahoo CBOT 1d bars are always timestamped at 00:00:00 or 09:30:00 ET
+            # (second == 0 and hour < 16). Trailing snapshots like 16:59:xx ET or 19:52:xx ET (which
+            # actually belong to the NEXT CME trade session >=18:00 ET) must be stripped so they NEVER
+            # overwrite/impersonate a settled daily bar!
+            is_live_snap = (ny_ts.second != 0) | (ny_ts.hour >= 16)
+            df = df.loc[~is_live_snap].copy()
+            ny_ts = df.index.tz_convert("America/New_York")
+        else:
+            is_live_snap = ny_ts.second != 0
+            df = df.loc[~is_live_snap].copy()
+            ny_ts = df.index.tz_convert("America/New_York")
+
+        ny_dates = ny_ts.normalize().tz_localize(None)
         df.index = ny_dates
         df.index.name = "date"
         df = df[~df.index.duplicated(keep="last")]
@@ -554,6 +568,91 @@ def filter_settled_daily_bars(
     return cleaned
 
 
+def backfill_settled_daily_from_hourly(
+    daily_df: pd.DataFrame,
+    hourly_df: pd.DataFrame,
+    now_utc: pd.Timestamp | None = None,
+    settle_ny_hour: int = 16,
+    settle_ny_minute: int = 30,
+) -> pd.DataFrame:
+    """Backfill any already-settled CME trading day temporarily blanked (close=NaN) by Yahoo's 1d API
+    during the 17:00-05:00 ET overnight window, using the immutable 14:00-15:00 ET (15:00 ET CME
+    official settlement) closed 1H bar (or last day-session bar <=14h ET on half-day holidays).
+    """
+    if daily_df is None or daily_df.empty or hourly_df is None or hourly_df.empty:
+        return daily_df
+    if not isinstance(daily_df.index, pd.DatetimeIndex) or not isinstance(hourly_df.index, pd.DatetimeIndex):
+        return daily_df
+
+    now_ts = pd.Timestamp.now(tz="UTC") if now_utc is None else pd.Timestamp(now_utc)
+    if now_ts.tzinfo is None:
+        now_ts = now_ts.tz_localize("UTC")
+    ny_tz = ZoneInfo("America/New_York")
+    now_ny = now_ts.tz_convert(ny_tz)
+
+    h_idx_utc = hourly_df.index.tz_localize("UTC") if hourly_df.index.tz is None else hourly_df.index.tz_convert("UTC")
+    h_ny = h_idx_utc.tz_convert(ny_tz)
+    last_daily_date = daily_df.index[-1]
+
+    out = daily_df.copy()
+    cand_dates = sorted({ts.date() for ts in h_ny})
+    new_rows = []
+    for d in cand_dates:
+        d_ts = pd.Timestamp(d)
+        if d_ts <= last_daily_date:
+            continue
+        settle_deadline = datetime(d.year, d.month, d.day, settle_ny_hour, settle_ny_minute, tzinfo=ny_tz)
+        if settle_deadline > now_ny:
+            continue
+        # Day-session closed 1H bars ending at or before 15:00 ET CME settlement (bar open hour <= 14 ET)
+        day_mask = (h_ny.date == d) & (h_ny.hour <= 14)
+        day_h = hourly_df.loc[day_mask].dropna(subset=["raw_close"])
+        if day_h.empty:
+            continue
+
+        prev_raw = float(out["raw_close"].iloc[-1])
+        prev_adj = float(out["adj_close"].iloc[-1]) if "adj_close" in out.columns else float(out["close"].iloc[-1])
+        offset = prev_adj - prev_raw
+        settle_raw = float(day_h["raw_close"].iloc[-1])
+        open_raw = float(day_h["open"].iloc[0]) if "open" in day_h.columns else settle_raw
+        high_raw = float(day_h["high"].max()) if "high" in day_h.columns else settle_raw
+        low_raw = float(day_h["low"].min()) if "low" in day_h.columns else settle_raw
+
+        row_dict = {col: np.nan for col in out.columns}
+        row_dict["open"] = open_raw
+        row_dict["high"] = high_raw
+        row_dict["low"] = low_raw
+        row_dict["close"] = settle_raw
+        row_dict["raw_close"] = settle_raw
+        if "adj_close" in out.columns:
+            row_dict["adj_close"] = settle_raw + offset
+        if "adj_open" in out.columns:
+            row_dict["adj_open"] = open_raw + offset
+        if "adj_high" in out.columns:
+            row_dict["adj_high"] = high_raw + offset
+        if "adj_low" in out.columns:
+            row_dict["adj_low"] = low_raw + offset
+        row_dict["volume"] = float(day_h["volume"].sum()) if "volume" in day_h.columns else 0.0
+        if "contract" in out.columns:
+            row_dict["contract"] = str(day_h["contract"].iloc[-1]) if "contract" in day_h.columns else str(out["contract"].iloc[-1])
+        if "roll_jump" in out.columns:
+            row_dict["roll_jump"] = 0.0
+        if "is_roll_bar" in out.columns:
+            row_dict["is_roll_bar"] = False
+        if "is_contract_roll" in out.columns:
+            row_dict["is_contract_roll"] = False
+        if "clean_diff" in out.columns:
+            row_dict["clean_diff"] = settle_raw - prev_raw
+        new_rows.append((d_ts, row_dict))
+
+    if new_rows:
+        add_df = pd.DataFrame([r for _, r in new_rows], index=pd.DatetimeIndex([t for t, _ in new_rows], name=out.index.name))
+        out = pd.concat([out, add_df], axis=0)
+        out = out[~out.index.duplicated(keep="last")].sort_index()
+        out.attrs = dict(daily_df.attrs)
+    return out
+
+
 def load_all_market_data(
     use_cache: bool = True,
     hourly_ttl_sec: int = 900,
@@ -729,6 +828,13 @@ def load_all_market_data(
             or hourly_cbt_curr[k].attrs.get("from_stale_cache", False)
         )
         hourly_futures[k] = spliced_h
+
+    # Backfill any settled trading day temporarily blanked (close=NaN) by Yahoo's 1d overnight glitch
+    for k in hourly_futures:
+        if k in daily_futures:
+            daily_futures[k] = backfill_settled_daily_from_hourly(
+                daily_futures[k], hourly_futures[k], now_utc=now_utc
+            )
 
     freshness = check_intraday_data_freshness(hourly_futures)
 
